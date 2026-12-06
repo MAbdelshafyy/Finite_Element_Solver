@@ -1,0 +1,14 @@
+# Python virtual environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Frontend dependencies & build
+node_modules/
+frontend/dist/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
