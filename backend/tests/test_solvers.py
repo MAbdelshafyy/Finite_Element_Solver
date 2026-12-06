@@ -27,6 +27,7 @@ from backend.schemas import (
     MaterialProperties,
     MemberInput,
     MeshRequest,
+    NamedMaterial,
     PointLoad,
     PolygonVertex,
     SolveRequest,
@@ -306,4 +307,48 @@ def test_mesh_1d_by_element_length() -> None:
     assert len(mesh.member_to_elements[2]) == 3
     assert len(mesh.elements) == 7
     assert len(mesh.nodes) == 8
+
+
+def test_multi_material_stepped_bar() -> None:
+    """Verify solving a 2-material stepped bar via materials_library + member material_id."""
+    E_steel, A_steel, L1 = 200e9, 2e-3, 1.5
+    E_alu, A_alu, L2 = 70e9, 1e-3, 1.0
+    P = 140e3
+
+    mesh_req = MeshRequest(
+        analysis_type="bar",
+        keypoints=[
+            Keypoint(id=1, x=0.0),
+            Keypoint(id=2, x=L1),
+            Keypoint(id=3, x=L1 + L2),
+        ],
+        members=[
+            MemberInput(id=1, start_kp=1, end_kp=2, n_subdivisions=3, material_id=1),
+            MemberInput(id=2, start_kp=2, end_kp=3, n_subdivisions=2, material_id=2),
+        ],
+    )
+    mesh = generate_mesh_1d(mesh_req)
+
+    solve_req = SolveRequest(
+        analysis_type="bar",
+        materials=MaterialProperties(E=E_steel, A=A_steel),
+        materials_library=[
+            NamedMaterial(id=1, name="Steel", E=E_steel, A=A_steel),
+            NamedMaterial(id=2, name="Aluminum", E=E_alu, A=A_alu),
+        ],
+        mesh=mesh,
+        mesh_request=mesh_req,
+        supports=[DisplacementBC(keypoint_id=1, ux=0.0)],
+        point_loads=[PointLoad(keypoint_id=3, fx=P)],
+    )
+    res = solve_bar(solve_req, mesh)
+
+    exact_u_mid = P * L1 / (E_steel * A_steel)
+    exact_u_tip = exact_u_mid + P * L2 / (E_alu * A_alu)
+
+    assert math.isclose(res.displacements[mesh.keypoint_to_node[2]].ux, exact_u_mid, rel_tol=1e-9)
+    assert math.isclose(res.displacements[mesh.keypoint_to_node[3]].ux, exact_u_tip, rel_tol=1e-9)
+    assert math.isclose(res.element_results_1d[0].axial_stress or 0.0, P / A_steel, rel_tol=1e-9)
+    assert math.isclose(res.element_results_1d[-1].axial_stress or 0.0, P / A_alu, rel_tol=1e-9)
+
 

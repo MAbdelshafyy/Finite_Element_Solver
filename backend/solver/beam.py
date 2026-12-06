@@ -21,13 +21,14 @@ from backend.solver.assembly import (
 
 def solve_beam(req: SolveRequest, mesh: MeshData) -> SolveResponse:
     """Solve a 1D Euler-Bernoulli beam model with Hermite shape interpolation & SFD/BMD."""
-    if req.materials.I is None and not req.members:
+    if req.materials.I is None and not req.members and not req.materials_library:
         raise ValueError("Beam analysis requires second moment of area 'I' in materials.")
 
     member_lookup: dict[int, MemberInput] = {m.id: m for m in req.members}
     if req.mesh_request is not None:
         for m in req.mesh_request.members:
             member_lookup.setdefault(m.id, m)
+    mat_lookup = {mat.id: mat for mat in req.materials_library}
 
     n_nodes = len(mesh.nodes)
     n_dofs = 2 * n_nodes
@@ -66,12 +67,29 @@ def solve_beam(req: SolveRequest, mesh: MeshData) -> SolveResponse:
             )
 
         m_ov = member_lookup.get(el.member_id) if el.member_id is not None else None
-        E = float(m_ov.E) if (m_ov is not None and m_ov.E is not None) else float(req.materials.E)
-        I_val = m_ov.I if (m_ov is not None and m_ov.I is not None) else req.materials.I
+        m_mat = (
+            mat_lookup.get(m_ov.material_id)
+            if (m_ov is not None and m_ov.material_id is not None)
+            else None
+        )
+        E = float(
+            m_ov.E
+            if (m_ov is not None and m_ov.E is not None)
+            else (m_mat.E if m_mat is not None else req.materials.E)
+        )
+        I_val = (
+            m_ov.I
+            if (m_ov is not None and m_ov.I is not None)
+            else (m_mat.I if (m_mat is not None and m_mat.I is not None) else req.materials.I)
+        )
         if I_val is None or I_val <= 0:
             raise ValueError(f"Beam element {el.id} is missing a positive moment of inertia I.")
         I = float(I_val)
-        c_val = m_ov.c if (m_ov is not None and m_ov.c is not None) else req.materials.c
+        c_val = (
+            m_ov.c
+            if (m_ov is not None and m_ov.c is not None)
+            else (m_mat.c if (m_mat is not None and m_mat.c is not None) else req.materials.c)
+        )
         c = float(c_val) if c_val is not None else None
 
         L2 = L * L

@@ -4,6 +4,8 @@ import type {
   DofKey,
   FeaModel,
   MaterialProperties,
+  MemberInput,
+  NamedMaterial,
 } from '../types/fea';
 
 export const ANALYSIS_TYPES: AnalysisType[] = ['bar', 'truss', 'beam', 'plane_stress'];
@@ -114,7 +116,64 @@ export const DEFAULT_MATERIALS: Record<AnalysisType, MaterialProperties> = {
   plane_stress: { E: 200e9, nu: 0.3, t: 0.01 },
 };
 
+export const MATERIAL_PALETTE = [
+  '#38bdf8', // sky-400
+  '#f59e0b', // amber-500
+  '#a855f7', // purple-500
+  '#10b981', // emerald-500
+  '#f43f5e', // rose-500
+  '#eab308', // yellow-500
+] as const;
+
+const PRESET_MAT_TEMPLATES: { name: string; E: number; nu: number }[] = [
+  { name: 'Steel', E: 200e9, nu: 0.3 },
+  { name: 'Aluminum', E: 70e9, nu: 0.33 },
+  { name: 'Titanium', E: 110e9, nu: 0.34 },
+  { name: 'Concrete', E: 30e9, nu: 0.2 },
+];
+
+export function createNextMaterial(type: AnalysisType, existing: NamedMaterial[]): NamedMaterial {
+  const nextIdVal = existing.length ? Math.max(...existing.map((m) => m.id)) + 1 : 1;
+  const idx = existing.length;
+  const tpl = PRESET_MAT_TEMPLATES[idx];
+  const base = DEFAULT_MATERIALS[type];
+  return {
+    ...base,
+    id: nextIdVal,
+    name: tpl ? `Mat ${nextIdVal} — ${tpl.name}` : `Mat ${nextIdVal}`,
+    color: MATERIAL_PALETTE[idx % MATERIAL_PALETTE.length],
+    E: tpl ? tpl.E : base.E,
+    nu: type === 'plane_stress' ? (tpl ? tpl.nu : (base.nu ?? 0.3)) : base.nu,
+  };
+}
+
+export function getDefaultMaterial(model: FeaModel): NamedMaterial {
+  return (
+    model.materialsList.find((m) => m.id === model.defaultMaterialId) ??
+    model.materialsList[0] ?? {
+      id: 1,
+      name: 'Mat 1 — Steel',
+      color: MATERIAL_PALETTE[0],
+      ...model.materials,
+    }
+  );
+}
+
+export function getMemberMaterial(model: FeaModel, member: MemberInput): NamedMaterial {
+  if (member.material_id != null) {
+    const found = model.materialsList.find((m) => m.id === member.material_id);
+    if (found) return found;
+  }
+  return getDefaultMaterial(model);
+}
+
 function baseModel(type: AnalysisType): FeaModel {
+  const mat1: NamedMaterial = {
+    id: 1,
+    name: 'Mat 1 — Steel',
+    color: MATERIAL_PALETTE[0],
+    ...DEFAULT_MATERIALS[type],
+  };
   return {
     analysisType: type,
     keypoints: [],
@@ -125,6 +184,8 @@ function baseModel(type: AnalysisType): FeaModel {
     defaultElementLength: type === 'truss' ? 3.0 : 0.5,
     elementSize: 0.1,
     materials: { ...DEFAULT_MATERIALS[type] },
+    materialsList: [mat1],
+    defaultMaterialId: 1,
     supports: [],
     pointLoads: [],
     distributedLoads: [],

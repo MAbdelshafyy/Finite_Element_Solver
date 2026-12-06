@@ -20,13 +20,14 @@ from backend.solver.assembly import (
 
 def solve_bar(req: SolveRequest, mesh: MeshData) -> SolveResponse:
     """Solve a 1D axial bar model using Logan Direct Stiffness Method."""
-    if req.materials.A is None and not req.members:
+    if req.materials.A is None and not req.members and not req.materials_library:
         raise ValueError("Axial bar analysis requires cross-sectional area 'A' in materials.")
 
     member_lookup: dict[int, MemberInput] = {m.id: m for m in req.members}
     if req.mesh_request is not None:
         for m in req.mesh_request.members:
             member_lookup.setdefault(m.id, m)
+    mat_lookup = {mat.id: mat for mat in req.materials_library}
 
     n_nodes = len(mesh.nodes)
     n_dofs = n_nodes
@@ -86,8 +87,21 @@ def solve_bar(req: SolveRequest, mesh: MeshData) -> SolveResponse:
             raise ValueError(f"Bar element {el.id} has zero length.")
 
         m_ov = member_lookup.get(el.member_id) if el.member_id is not None else None
-        E = float(m_ov.E) if (m_ov is not None and m_ov.E is not None) else float(req.materials.E)
-        A_val = m_ov.A if (m_ov is not None and m_ov.A is not None) else req.materials.A
+        m_mat = (
+            mat_lookup.get(m_ov.material_id)
+            if (m_ov is not None and m_ov.material_id is not None)
+            else None
+        )
+        E = float(
+            m_ov.E
+            if (m_ov is not None and m_ov.E is not None)
+            else (m_mat.E if m_mat is not None else req.materials.E)
+        )
+        A_val = (
+            m_ov.A
+            if (m_ov is not None and m_ov.A is not None)
+            else (m_mat.A if (m_mat is not None and m_mat.A is not None) else req.materials.A)
+        )
         if A_val is None or A_val <= 0:
             raise ValueError(f"Bar element {el.id} is missing a positive cross-sectional area A.")
         A = float(A_val)

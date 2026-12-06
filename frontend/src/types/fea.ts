@@ -25,6 +25,7 @@ export interface MemberInput {
   A?: number | null;
   I?: number | null;
   c?: number | null;
+  material_id?: number | null;
 }
 
 export interface PolygonVertex {
@@ -77,6 +78,12 @@ export interface MaterialProperties {
   t?: number | null;
 }
 
+export interface NamedMaterial extends MaterialProperties {
+  id: number;
+  name: string;
+  color?: string;
+}
+
 export interface DisplacementBC {
   node_id?: number | null;
   keypoint_id?: number | null;
@@ -113,6 +120,7 @@ export interface EdgeTraction {
 export interface SolveRequest {
   analysis_type: AnalysisType;
   materials: MaterialProperties;
+  materials_library?: NamedMaterial[];
   mesh?: MeshData | null;
   mesh_request?: MeshRequest | null;
   members?: MemberInput[];
@@ -220,6 +228,8 @@ export interface FeaModel {
   defaultElementLength: number;
   elementSize: number;
   materials: MaterialProperties;
+  materialsList: NamedMaterial[];
+  defaultMaterialId: number;
   supports: DisplacementBC[];
   pointLoads: PointLoad[];
   distributedLoads: DistributedLoad1D[];

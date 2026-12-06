@@ -30,6 +30,7 @@ class MemberInput(BaseModel):
     A: Optional[float] = Field(None, gt=0, description="Optional cross-section area override (m^2)")
     I: Optional[float] = Field(None, gt=0, description="Optional moment of inertia override (m^4)")
     c: Optional[float] = Field(None, gt=0, description="Optional extreme-fiber half-depth override (m)")
+    material_id: Optional[int] = Field(None, description="Optional material ID from materials_library")
 
 
 class PolygonVertex(BaseModel):
@@ -93,6 +94,13 @@ class MaterialProperties(BaseModel):
         None, ge=0.0, lt=0.5, description="Poisson's ratio for 2D plane stress"
     )
     t: Optional[float] = Field(None, gt=0, description="Thickness (m) for 2D plane stress")
+
+
+class NamedMaterial(MaterialProperties):
+    """Named material entry for multi-material models."""
+
+    id: int = Field(..., description="Unique material ID")
+    name: str = Field("Material", description="Material display name")
 
 
 class DisplacementBC(BaseModel):
@@ -167,6 +175,7 @@ class SolveRequest(BaseModel):
 
     analysis_type: AnalysisType
     materials: MaterialProperties
+    materials_library: list[NamedMaterial] = Field(default_factory=list)
     mesh: Optional[MeshData] = None
     mesh_request: Optional[MeshRequest] = None
     members: list[MemberInput] = Field(default_factory=list)

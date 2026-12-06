@@ -1,13 +1,13 @@
 import { useMemo } from 'react';
 import type {
   FeaModel,
-  MaterialProperties,
   MemberInput,
   MeshData,
   MeshSizingMode,
+  NamedMaterial,
 } from '../../types/fea';
 import type { AreaUnit, MeshStatus, StressUnit, UnitSystem } from '../../types/ui';
-import { usesMembers } from '../../model/presets';
+import { createNextMaterial, MATERIAL_PALETTE, usesMembers } from '../../model/presets';
 import { memberLength, modelBounds, polygonSignedArea, validateGeometry } from '../../model/geometry';
 import { formatNum, formatSI } from '../../utils/format';
 import {
@@ -24,12 +24,14 @@ import {
   Callout,
   FieldRow,
   Hint,
+  IconBtn,
   NumField,
   OptionalNumField,
   ScaledNumField,
   ScaledOptionalNumField,
   Section,
   SegmentedToggle,
+  SelectField,
   TD,
   TH,
 } from '../ui';
@@ -70,7 +72,6 @@ export default function PropertiesPanel(props: Props) {
   const { model, updateModel, units, onChangeUnits, mesh, meshStatus, meshing, meshError, onMesh } =
     props;
   const type = model.analysisType;
-  const mat = model.materials;
   const sFactor = stressFactor(units.stress);
   const aFactor = areaFactor(units.area);
   const iFactor = inertiaFactor(units.area);
@@ -79,15 +80,63 @@ export default function PropertiesPanel(props: Props) {
   const iUnit = inertiaLabel(units.area);
   const lUnit = units.length;
 
-  const setMat = (patch: Partial<MaterialProperties>) =>
-    updateModel((m) => ({ ...m, materials: { ...m.materials, ...patch } }));
+  const patchMaterial = (matId: number, patch: Partial<NamedMaterial>) =>
+    updateModel((m) => {
+      const nextList = m.materialsList.map((item) =>
+        item.id === matId ? { ...item, ...patch } : item,
+      );
+      const def = nextList.find((item) => item.id === m.defaultMaterialId) ?? nextList[0];
+      return {
+        ...m,
+        materialsList: nextList,
+        materials: def ? { ...def } : m.materials,
+      };
+    });
+
+  const addMaterial = () =>
+    updateModel((m) => {
+      const added = createNextMaterial(m.analysisType, m.materialsList);
+      return {
+        ...m,
+        materialsList: [...m.materialsList, added],
+      };
+    });
+
+  const setDefaultMaterial = (matId: number) =>
+    updateModel((m) => {
+      const target = m.materialsList.find((item) => item.id === matId);
+      if (!target) return m;
+      return {
+        ...m,
+        defaultMaterialId: matId,
+        materials: { ...target },
+      };
+    });
+
+  const deleteMaterial = (matId: number) =>
+    updateModel((m) => {
+      if (m.materialsList.length <= 1) return m;
+      const nextList = m.materialsList.filter((item) => item.id !== matId);
+      const nextDefault =
+        m.defaultMaterialId === matId ? nextList[0].id : m.defaultMaterialId;
+      const defMat = nextList.find((item) => item.id === nextDefault) ?? nextList[0];
+      const nextMembers = m.members.map((mm) =>
+        mm.material_id === matId ? { ...mm, material_id: nextDefault } : mm,
+      );
+      return {
+        ...m,
+        materialsList: nextList,
+        defaultMaterialId: nextDefault,
+        materials: { ...defMat },
+        members: nextMembers,
+      };
+    });
 
   const geomErrors = useMemo(
     () => validateGeometry(model).filter((i) => i.level === 'error'),
     [model],
   );
 
-  // Estimate 1D element counts when meshing by element length
   const check1D = useMemo(() => {
     if (!usesMembers(type) || model.members.length === 0) return null;
     let total = 0;
@@ -125,7 +174,7 @@ export default function PropertiesPanel(props: Props) {
   return (
     <div className="space-y-4">
       <Section
-        title="Material & Section"
+        title="Materials & Section"
         actions={
           <>
             <SegmentedToggle
@@ -134,96 +183,171 @@ export default function PropertiesPanel(props: Props) {
               value={units.stress}
               onChange={(stress) => onChangeUnits({ stress })}
             />
-            <SegmentedToggle
-              ariaLabel="Section area unit"
-              options={AREA_OPTIONS}
-              value={units.area}
-              onChange={(area) => onChangeUnits({ area })}
-            />
+            {type !== 'plane_stress' && (
+              <SegmentedToggle
+                ariaLabel="Section area unit"
+                options={AREA_OPTIONS}
+                value={units.area}
+                onChange={(area) => onChangeUnits({ area })}
+              />
+            )}
+            <Btn size="xs" onClick={addMaterial} title="Add another material to the model">
+              + Material
+            </Btn>
           </>
         }
       >
-        <FieldRow label="Young's modulus E" hint={formatSI(mat.E, 'Pa')}>
-          <ScaledNumField
-            ariaLabel="Young's modulus E"
-            value={mat.E}
-            factor={sFactor}
-            unit={units.stress}
-            positive
-            onChange={(E) => setMat({ E })}
-          />
-        </FieldRow>
-        {(type === 'bar' || type === 'truss') && (
-          <FieldRow
-            label="Cross-section area A"
-            hint={
-              mat.A
-                ? units.area === 'm2'
-                  ? `${formatNum(cleanScale(mat.A, 1e6))} mm²`
-                  : `${formatNum(mat.A)} m²`
-                : undefined
-            }
-          >
-            <ScaledNumField
-              ariaLabel="Area A"
-              value={mat.A ?? 0}
-              factor={aFactor}
-              unit={aUnit}
-              positive
-              onChange={(A) => setMat({ A })}
-            />
-          </FieldRow>
-        )}
-        {type === 'beam' && (
-          <>
-            <FieldRow label="Moment of inertia I" hint={mat.I ? `${formatNum(mat.I)} m⁴` : undefined}>
-              <ScaledNumField
-                ariaLabel="Moment of inertia I"
-                value={mat.I ?? 0}
-                factor={iFactor}
-                unit={iUnit}
-                positive
-                onChange={(I) => setMat({ I })}
-              />
-            </FieldRow>
-            <FieldRow label="Extreme fibre c" hint="half-depth for σ = M·c / I">
-              <ScaledNumField
-                ariaLabel="Extreme fibre distance c"
-                value={mat.c ?? 0}
-                factor={lFactor}
-                unit={lUnit}
-                positive
-                onChange={(c) => setMat({ c })}
-              />
-            </FieldRow>
-          </>
-        )}
-        {type === 'plane_stress' && (
-          <>
-            <FieldRow label="Poisson's ratio ν" hint="0 ≤ ν < 0.5">
-              <NumField
-                ariaLabel="Poisson's ratio"
-                value={mat.nu ?? 0.3}
-                min={0}
-                exclusiveMax={0.5}
-                onChange={(nu) => setMat({ nu })}
-              />
-            </FieldRow>
-            <FieldRow label="Thickness t" hint={mat.t ? formatSI(mat.t, 'm') : undefined}>
-              <ScaledNumField
-                ariaLabel="Thickness t"
-                value={mat.t ?? 0}
-                factor={lFactor}
-                unit={lUnit}
-                positive
-                onChange={(t) => setMat({ t })}
-              />
-            </FieldRow>
-          </>
-        )}
+        <div className="space-y-3">
+          {model.materialsList.map((mat, idx) => {
+            const isDefault = mat.id === model.defaultMaterialId;
+            const swatch = mat.color ?? MATERIAL_PALETTE[idx % MATERIAL_PALETTE.length];
+            return (
+              <div
+                key={mat.id}
+                className={`rounded-md border p-2.5 space-y-2.5 transition ${
+                  isDefault
+                    ? 'border-sky-500/50 bg-slate-950/70'
+                    : 'border-slate-800 bg-slate-950/40'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className="h-3 w-3 shrink-0 rounded-full border border-white/20"
+                    style={{ backgroundColor: swatch }}
+                  />
+                  <input
+                    type="text"
+                    aria-label={`Material ${mat.id} name`}
+                    value={mat.name}
+                    onChange={(e) => patchMaterial(mat.id, { name: e.target.value })}
+                    className="min-w-0 flex-1 rounded border border-slate-700/80 bg-slate-900/70 px-2 py-0.5 text-xs font-semibold text-slate-100 outline-none focus:border-sky-500"
+                  />
+                  {model.materialsList.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setDefaultMaterial(mat.id)}
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                        isDefault
+                          ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                          : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                      title={
+                        type === 'plane_stress'
+                          ? 'Use this material for the 2D plate'
+                          : 'Set as default material for new members'
+                      }
+                    >
+                      {isDefault
+                        ? type === 'plane_stress'
+                          ? 'Active'
+                          : 'Default'
+                        : type === 'plane_stress'
+                          ? 'Use'
+                          : 'Set default'}
+                    </button>
+                  )}
+                  {model.materialsList.length > 1 && (
+                    <IconBtn
+                      title={`Delete ${mat.name}`}
+                      onClick={() => deleteMaterial(mat.id)}
+                    >
+                      ✕
+                    </IconBtn>
+                  )}
+                </div>
+
+                <FieldRow label="Young's modulus E" hint={formatSI(mat.E, 'Pa')}>
+                  <ScaledNumField
+                    ariaLabel={`${mat.name} Young's modulus E`}
+                    value={mat.E}
+                    factor={sFactor}
+                    unit={units.stress}
+                    positive
+                    onChange={(E) => patchMaterial(mat.id, { E })}
+                  />
+                </FieldRow>
+
+                {(type === 'bar' || type === 'truss') && (
+                  <FieldRow
+                    label="Cross-section area A"
+                    hint={
+                      mat.A
+                        ? units.area === 'm2'
+                          ? `${formatNum(cleanScale(mat.A, 1e6))} mm²`
+                          : `${formatNum(mat.A)} m²`
+                        : undefined
+                    }
+                  >
+                    <ScaledNumField
+                      ariaLabel={`${mat.name} Area A`}
+                      value={mat.A ?? 1e-3}
+                      factor={aFactor}
+                      unit={aUnit}
+                      positive
+                      onChange={(A) => patchMaterial(mat.id, { A })}
+                    />
+                  </FieldRow>
+                )}
+
+                {type === 'beam' && (
+                  <>
+                    <FieldRow
+                      label="Moment of inertia I"
+                      hint={mat.I ? `${formatNum(mat.I)} m⁴` : undefined}
+                    >
+                      <ScaledNumField
+                        ariaLabel={`${mat.name} Moment of inertia I`}
+                        value={mat.I ?? 2e-4}
+                        factor={iFactor}
+                        unit={iUnit}
+                        positive
+                        onChange={(I) => patchMaterial(mat.id, { I })}
+                      />
+                    </FieldRow>
+                    <FieldRow label="Extreme fibre c" hint="half-depth for σ = M·c / I">
+                      <ScaledNumField
+                        ariaLabel={`${mat.name} Extreme fibre distance c`}
+                        value={mat.c ?? 0.15}
+                        factor={lFactor}
+                        unit={lUnit}
+                        positive
+                        onChange={(c) => patchMaterial(mat.id, { c })}
+                      />
+                    </FieldRow>
+                  </>
+                )}
+
+                {type === 'plane_stress' && (
+                  <>
+                    <FieldRow label="Poisson's ratio ν" hint="0 ≤ ν < 0.5">
+                      <NumField
+                        ariaLabel={`${mat.name} Poisson's ratio`}
+                        value={mat.nu ?? 0.3}
+                        min={0}
+                        exclusiveMax={0.5}
+                        onChange={(nu) => patchMaterial(mat.id, { nu })}
+                      />
+                    </FieldRow>
+                    <FieldRow label="Thickness t" hint={mat.t ? formatSI(mat.t, 'm') : undefined}>
+                      <ScaledNumField
+                        ariaLabel={`${mat.name} Thickness t`}
+                        value={mat.t ?? 0.01}
+                        factor={lFactor}
+                        unit={lUnit}
+                        positive
+                        onChange={(t) => patchMaterial(mat.id, { t })}
+                      />
+                    </FieldRow>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
         <Hint>
-          Values convert automatically between {units.stress} / {aUnit} and internal base SI units.
-          Scientific notation (e.g. 200e9) is accepted.
+          {usesMembers(type)
+            ? 'Add multiple materials above and assign each member its material in Member Settings below.'
+            : 'Define materials above and click "Use" to switch the active plate material.'}
         </Hint>
       </Section>
 
@@ -231,10 +355,8 @@ export default function PropertiesPanel(props: Props) {
         <Section title="Member Settings">
           <MemberSettingsTable model={model} updateModel={updateModel} units={units} />
           <Hint>
-            Blank cells inherit the defaults above.{' '}
-            {model.meshMode === 'length'
-              ? 'Each member is subdivided so element length does not exceed the target.'
-              : 'Divisions control how many equal elements each member is split into.'}
+            Each member inherits E and section properties from its assigned material; enter an
+            optional section value to override individual members.
           </Hint>
         </Section>
       )}
@@ -289,21 +411,19 @@ export default function PropertiesPanel(props: Props) {
             </>
           )
         ) : model.meshMode === 'length' ? (
-          <>
-            <FieldRow
-              label="Target element length h"
-              hint={sizeCheck ? `≈ ${Math.round(sizeCheck.est)} CST elements` : undefined}
-            >
-              <ScaledNumField
-                ariaLabel="Element size h"
-                value={model.elementSize}
-                factor={lFactor}
-                unit={lUnit}
-                positive
-                onChange={(v) => updateModel((m) => ({ ...m, elementSize: v }))}
-              />
-            </FieldRow>
-          </>
+          <FieldRow
+            label="Target element length h"
+            hint={sizeCheck ? `≈ ${Math.round(sizeCheck.est)} CST elements` : undefined}
+          >
+            <ScaledNumField
+              ariaLabel="Element size h"
+              value={model.elementSize}
+              factor={lFactor}
+              unit={lUnit}
+              positive
+              onChange={(v) => updateModel((m) => ({ ...m, elementSize: v }))}
+            />
+          </FieldRow>
         ) : (
           <FieldRow
             label="Divisions along span"
@@ -373,7 +493,6 @@ function MemberSettingsTable({
     }));
   const isBeam = type === 'beam';
   const byLength = model.meshMode === 'length';
-  const sFactor = stressFactor(units.stress);
   const aFactor = areaFactor(units.area);
   const iFactor = inertiaFactor(units.area);
   const lFactor = lengthFactor(units.length);
@@ -384,92 +503,99 @@ function MemberSettingsTable({
     <table className="w-full table-fixed">
       <thead>
         <tr>
-          <th className={`${TH} w-10`}>ID</th>
-          <th className={`${TH} w-18`}>{byLength ? `Lₑ (${units.length})` : 'Div.'}</th>
-          <th className={TH}>E ({units.stress})</th>
+          <th className={`${TH} w-9`}>ID</th>
+          <th className={TH}>Material</th>
+          <th className={`${TH} w-16`}>{byLength ? `Lₑ (${units.length})` : 'Div.'}</th>
           {isBeam ? (
             <>
-              <th className={TH}>I ({iUnit})</th>
-              <th className={TH}>c ({units.length})</th>
+              <th className={`${TH} w-18`}>I ({iUnit})</th>
+              <th className={`${TH} w-16`}>c ({units.length})</th>
             </>
           ) : (
-            <th className={TH}>A ({aUnit})</th>
+            <th className={`${TH} w-20`}>A ({aUnit})</th>
           )}
         </tr>
       </thead>
       <tbody>
-        {model.members.map((mm) => (
-          <tr key={mm.id} className="border-t border-slate-800/70">
-            <td className={`${TD} font-mono text-xs text-slate-300`}>M{mm.id}</td>
-            <td className={TD}>
-              {byLength ? (
-                <ScaledOptionalNumField
-                  ariaLabel={`M${mm.id} element length`}
-                  value={mm.element_length}
-                  factor={lFactor}
-                  positive
-                  placeholder={String(cleanScale(model.defaultElementLength, lFactor))}
-                  onChange={(v) => setMember(mm.id, { element_length: v })}
-                />
-              ) : (
-                <OptionalNumField
-                  ariaLabel={`M${mm.id} divisions`}
-                  value={mm.n_subdivisions}
-                  integer
-                  min={1}
-                  max={200}
-                  placeholder={String(model.defaultSubdivisions)}
-                  onChange={(v) => setMember(mm.id, { n_subdivisions: v })}
-                />
-              )}
-            </td>
-            <td className={TD}>
-              <ScaledOptionalNumField
-                ariaLabel={`M${mm.id} E`}
-                value={mm.E}
-                factor={sFactor}
-                positive
-                placeholder="default"
-                onChange={(v) => setMember(mm.id, { E: v })}
-              />
-            </td>
-            {isBeam ? (
-              <>
-                <td className={TD}>
+        {model.members.map((mm) => {
+          const matId = mm.material_id ?? model.defaultMaterialId;
+          return (
+            <tr key={mm.id} className="border-t border-slate-800/70">
+              <td className={`${TD} font-mono text-xs text-slate-300`}>M{mm.id}</td>
+              <td className={TD}>
+                <SelectField
+                  ariaLabel={`M${mm.id} material`}
+                  className="w-full"
+                  value={String(matId)}
+                  onChange={(v) => setMember(mm.id, { material_id: Number(v) })}
+                >
+                  {model.materialsList.map((mat) => (
+                    <option key={mat.id} value={mat.id}>
+                      {mat.name}
+                    </option>
+                  ))}
+                </SelectField>
+              </td>
+              <td className={TD}>
+                {byLength ? (
                   <ScaledOptionalNumField
-                    ariaLabel={`M${mm.id} I`}
-                    value={mm.I}
-                    factor={iFactor}
-                    positive
-                    placeholder="default"
-                    onChange={(v) => setMember(mm.id, { I: v })}
-                  />
-                </td>
-                <td className={TD}>
-                  <ScaledOptionalNumField
-                    ariaLabel={`M${mm.id} c`}
-                    value={mm.c}
+                    ariaLabel={`M${mm.id} element length`}
+                    value={mm.element_length}
                     factor={lFactor}
                     positive
-                    placeholder="default"
-                    onChange={(v) => setMember(mm.id, { c: v })}
+                    placeholder={String(cleanScale(model.defaultElementLength, lFactor))}
+                    onChange={(v) => setMember(mm.id, { element_length: v })}
+                  />
+                ) : (
+                  <OptionalNumField
+                    ariaLabel={`M${mm.id} divisions`}
+                    value={mm.n_subdivisions}
+                    integer
+                    min={1}
+                    max={200}
+                    placeholder={String(model.defaultSubdivisions)}
+                    onChange={(v) => setMember(mm.id, { n_subdivisions: v })}
+                  />
+                )}
+              </td>
+              {isBeam ? (
+                <>
+                  <td className={TD}>
+                    <ScaledOptionalNumField
+                      ariaLabel={`M${mm.id} I`}
+                      value={mm.I}
+                      factor={iFactor}
+                      positive
+                      placeholder="mat"
+                      onChange={(v) => setMember(mm.id, { I: v })}
+                    />
+                  </td>
+                  <td className={TD}>
+                    <ScaledOptionalNumField
+                      ariaLabel={`M${mm.id} c`}
+                      value={mm.c}
+                      factor={lFactor}
+                      positive
+                      placeholder="mat"
+                      onChange={(v) => setMember(mm.id, { c: v })}
+                    />
+                  </td>
+                </>
+              ) : (
+                <td className={TD}>
+                  <ScaledOptionalNumField
+                    ariaLabel={`M${mm.id} A`}
+                    value={mm.A}
+                    factor={aFactor}
+                    positive
+                    placeholder="mat"
+                    onChange={(v) => setMember(mm.id, { A: v })}
                   />
                 </td>
-              </>
-            ) : (
-              <td className={TD}>
-                <ScaledOptionalNumField
-                  ariaLabel={`M${mm.id} A`}
-                  value={mm.A}
-                  factor={aFactor}
-                  positive
-                  placeholder="default"
-                  onChange={(v) => setMember(mm.id, { A: v })}
-                />
-              </td>
-            )}
-          </tr>
-        ))}
+              )}
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );

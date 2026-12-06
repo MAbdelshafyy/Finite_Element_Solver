@@ -14,7 +14,13 @@ import type {
   UnitSystem,
   ViewOptions,
 } from '../types/ui';
-import { isAxisLocked, usesMembers } from '../model/presets';
+import {
+  getDefaultMaterial,
+  getMemberMaterial,
+  isAxisLocked,
+  MATERIAL_PALETTE,
+  usesMembers,
+} from '../model/presets';
 import {
   edgeOutwardNormal,
   edgeSamplePoints,
@@ -722,6 +728,7 @@ export default function Viewport2D({
       }
 
       // Polygon Boundary Edges & Vertices
+      const activePlateColor = getDefaultMaterial(model).color ?? '#38bdf8';
       if (verts.length >= 2) {
         for (let i = 0; i < verts.length; i++) {
           if (verts.length === 2 && i === 1) break;
@@ -734,7 +741,7 @@ export default function Viewport2D({
           ctx.beginPath();
           ctx.moveTo(ax, ay);
           ctx.lineTo(bx, by);
-          ctx.strokeStyle = isHov ? '#fbbf24' : '#38bdf8';
+          ctx.strokeStyle = isHov ? '#fbbf24' : activePlateColor;
           ctx.lineWidth = isHov ? 3.2 : 2.2;
           ctx.stroke();
 
@@ -766,7 +773,7 @@ export default function Viewport2D({
 
     // 3. 1D Members, Subdivided Mesh Elements & Keypoints
     if (is1D) {
-      // Base structural members
+      // Base structural members (colored by assigned material)
       for (const m of model.members) {
         const a = kpMap.get(m.start_kp);
         const b = kpMap.get(m.end_kp);
@@ -774,13 +781,14 @@ export default function Viewport2D({
         const [ax, ay] = worldToScreen(a.x, a.y);
         const [bx, by] = worldToScreen(b.x, b.y);
         const isHov = hover?.kind === 'member' && hover.id === m.id;
+        const matColor = getMemberMaterial(model, m).color ?? '#38bdf8';
 
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(ax, ay);
         ctx.lineTo(bx, by);
-        ctx.strokeStyle = isHov ? '#fbbf24' : type === 'beam' ? '#60a5fa' : '#38bdf8';
-        ctx.lineWidth = isHov ? 5 : type === 'beam' ? 4.2 : 3.2;
+        ctx.strokeStyle = isHov ? '#fde047' : matColor;
+        ctx.lineWidth = isHov ? 5.2 : type === 'beam' ? 4.4 : 3.4;
         ctx.lineCap = 'round';
         ctx.stroke();
         ctx.restore();
@@ -1479,6 +1487,23 @@ export default function Viewport2D({
         )}
       </div>
 
+      {/* Multi-material color legend when >1 material is defined */}
+      {model.materialsList.length > 1 && (
+        <div className="pointer-events-none absolute top-14 left-3 flex flex-wrap items-center gap-2 rounded-md border border-slate-800 bg-slate-900/88 px-2.5 py-1 text-[11px] text-slate-300 backdrop-blur">
+          {model.materialsList.map((mat, idx) => (
+            <span key={mat.id} className="inline-flex items-center gap-1.5">
+              <span
+                className="h-2.5 w-2.5 rounded-full"
+                style={{
+                  backgroundColor: mat.color ?? MATERIAL_PALETTE[idx % MATERIAL_PALETTE.length],
+                }}
+              />
+              <span className="truncate max-w-32">{mat.name}</span>
+            </span>
+          ))}
+        </div>
+      )}
+
       {/* Bottom-left inspection card */}
       {hoverDescription && (
         <div className="pointer-events-none absolute bottom-3 left-3 max-w-md rounded-md border border-slate-700/80 bg-slate-900/92 px-3 py-1.5 text-xs text-slate-200 shadow-lg backdrop-blur">
@@ -1563,7 +1588,8 @@ function describeHover(
       const a = model.keypoints.find((k) => k.id === m.start_kp);
       const b = model.keypoints.find((k) => k.id === m.end_kp);
       const L = a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
-      return `Member M${m.id} (K${m.start_kp} → K${m.end_kp}) · L = ${formatLength(L, uLen)}`;
+      const mat = getMemberMaterial(model, m);
+      return `Member M${m.id} (K${m.start_kp} → K${m.end_kp}) · L = ${formatLength(L, uLen)} · ${mat.name}`;
     }
     case 'node': {
       const n = mesh?.nodes[hover.id];
@@ -1574,7 +1600,9 @@ function describeHover(
       const el = mesh?.elements[hover.id];
       if (!el) return null;
       const nodesStr = el.node_ids.map((id) => `N${id}`).join(', ');
-      return `Element e${el.id}${el.member_id != null ? ` (Member M${el.member_id})` : ''} · Nodes [${nodesStr}]`;
+      const mem = el.member_id != null ? model.members.find((mm) => mm.id === el.member_id) : undefined;
+      const matSuffix = mem ? ` · ${getMemberMaterial(model, mem).name}` : '';
+      return `Element e${el.id}${el.member_id != null ? ` (Member M${el.member_id})` : ''}${matSuffix} · Nodes [${nodesStr}]`;
     }
   }
 }
