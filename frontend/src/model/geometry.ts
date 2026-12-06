@@ -31,10 +31,33 @@ export function nextId(items: { id: number }[], start = 1): number {
 /** Build the /api/mesh payload from the UI model. */
 export function buildMeshRequest(model: FeaModel): MeshRequest {
   if (model.analysisType === 'plane_stress') {
+    let h = model.elementSize;
+    if (model.meshMode === 'divisions' && model.vertices.length >= 2) {
+      const b = modelBounds(model, null);
+      if (b) {
+        const span = Math.max(b.maxX - b.minX, b.maxY - b.minY, 1e-6);
+        h = span / Math.max(1, model.defaultSubdivisions);
+      }
+    }
     return {
       analysis_type: 'plane_stress',
       vertices: model.vertices,
-      element_size: model.elementSize,
+      element_size: h,
+    };
+  }
+  if (model.meshMode === 'length') {
+    return {
+      analysis_type: model.analysisType,
+      keypoints: model.keypoints,
+      members: model.members.map((m) => ({
+        id: m.id,
+        start_kp: m.start_kp,
+        end_kp: m.end_kp,
+        n_subdivisions: null,
+        element_length: m.element_length ?? null,
+      })),
+      default_subdivisions: null,
+      default_element_length: model.defaultElementLength,
     };
   }
   return {
@@ -45,8 +68,10 @@ export function buildMeshRequest(model: FeaModel): MeshRequest {
       start_kp: m.start_kp,
       end_kp: m.end_kp,
       n_subdivisions: m.n_subdivisions ?? null,
+      element_length: null,
     })),
     default_subdivisions: model.defaultSubdivisions,
+    default_element_length: null,
   };
 }
 

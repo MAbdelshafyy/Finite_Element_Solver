@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type {
   DisplacementBC,
   DistributedLoad1D,
@@ -7,7 +8,7 @@ import type {
   MeshData,
   PointLoad,
 } from '../../types/fea';
-import type { MeshStatus } from '../../types/ui';
+import type { ForceUnit, MeshStatus, StressUnit, UnitSystem } from '../../types/ui';
 import {
   DOF_KEYS,
   DOF_LABELS,
@@ -16,19 +17,51 @@ import {
   matchPreset,
   usesMembers,
 } from '../../model/presets';
-import { formatSI } from '../../utils/format';
-import { Btn, Callout, Hint, IconBtn, NumField, Section, SelectField, TD, TH } from '../ui';
+import { formatNum } from '../../utils/format';
+import {
+  cleanScale,
+  forceFactor,
+  formatStress,
+  lengthFactor,
+  lineLoadLabel,
+  momentLabel,
+  stressFactor,
+} from '../../utils/units';
+import {
+  Btn,
+  Callout,
+  Hint,
+  IconBtn,
+  ScaledNumField,
+  Section,
+  SegmentedToggle,
+  SelectField,
+  TD,
+  TH,
+} from '../ui';
 
 type UpdateModel = (fn: (m: FeaModel) => FeaModel) => void;
 
 interface Props {
   model: FeaModel;
   updateModel: UpdateModel;
+  units: UnitSystem;
+  onChangeUnits: (patch: Partial<UnitSystem>) => void;
   mesh: MeshData | null;
   meshStatus: MeshStatus;
   meshing: boolean;
   onMesh: () => void;
 }
+
+const FORCE_OPTIONS: readonly { value: ForceUnit; label: string }[] = [
+  { value: 'N', label: 'N' },
+  { value: 'kN', label: 'kN' },
+];
+
+const STRESS_OPTIONS: readonly { value: StressUnit; label: string }[] = [
+  { value: 'Pa', label: 'Pa' },
+  { value: 'MPa', label: 'MPa' },
+];
 
 function encodeTarget(bc: {
   keypoint_id?: number | null;
@@ -66,6 +99,8 @@ function decodePointTarget(val: string): Pick<PointLoad, 'keypoint_id' | 'vertex
 export default function LoadsPanel({
   model,
   updateModel,
+  units,
+  onChangeUnits,
   mesh,
   meshStatus,
   meshing,
@@ -79,29 +114,50 @@ export default function LoadsPanel({
 
   return (
     <div className="space-y-4">
-      <SupportsSection model={model} updateModel={updateModel} canAdd={canAddSupport} />
+      <SupportsSection
+        model={model}
+        updateModel={updateModel}
+        units={units}
+        canAdd={canAddSupport}
+      />
 
-      <PointLoadsSection model={model} updateModel={updateModel} canAdd={canAddPointLoad} />
+      <PointLoadsSection
+        model={model}
+        updateModel={updateModel}
+        units={units}
+        onChangeUnits={onChangeUnits}
+        canAdd={canAddPointLoad}
+      />
 
       {(type === 'bar' || type === 'beam') && (
-        <DistributedLoadsSection model={model} updateModel={updateModel} />
+        <DistributedLoadsSection
+          model={model}
+          updateModel={updateModel}
+          units={units}
+          onChangeUnits={onChangeUnits}
+        />
       )}
 
       {type === 'plane_stress' && (
-        <EdgeTractionsSection model={model} updateModel={updateModel} />
+        <EdgeTractionsSection
+          model={model}
+          updateModel={updateModel}
+          units={units}
+          onChangeUnits={onChangeUnits}
+        />
       )}
 
       <Section title="Pre-Solve Model Check">
         {meshStatus === 'fresh' && mesh ? (
           <Callout tone="success">
-            Mesh ({mesh.nodes.length} nodes, {mesh.elements.length} elements),{' '}
+            Mesh ({mesh.nodes.length} Nodes, {mesh.elements.length} Elements),{' '}
             <b>{model.supports.length}</b> support(s), and{' '}
             <b>
               {model.pointLoads.length +
                 model.distributedLoads.length +
                 model.edgeTractions.length}
             </b>{' '}
-            load definition(s) are displayed on the canvas.
+            load(s) are displayed on the canvas.
           </Callout>
         ) : (
           <div className="space-y-2">
@@ -129,10 +185,12 @@ export default function LoadsPanel({
 function SupportsSection({
   model,
   updateModel,
+  units,
   canAdd,
 }: {
   model: FeaModel;
   updateModel: UpdateModel;
+  units: UnitSystem;
   canAdd: boolean;
 }) {
   const type = model.analysisType;
@@ -140,6 +198,10 @@ function SupportsSection({
   const dofLabels = DOF_LABELS[type];
   const presets = SUPPORT_PRESETS[type];
   const is1D = usesMembers(type);
+  const lFactor = lengthFactor(units.length);
+
+  // Track rows explicitly switched to "Custom / Non-zero" while value is still 0
+  const [customRows, setCustomRows] = useState<Record<number, boolean>>({});
 
   const addSupport = () => {
     if (!canAdd) return;
@@ -159,7 +221,18 @@ function SupportsSection({
     }));
 
   const applyPreset = (idx: number, presetKey: string) => {
-    if (presetKey === 'custom') return;
+    if (presetKey === 'custom') {
+      setCustomRows((prev) => ({ ...prev, [idx]: true }));
+      const bc = model.supports[idx];
+      const hasAnyActive = dofKeys.some((k) => bc[k] !== null && bc[k] !== undefined);
+      if (!hasAnyActive) {
+        const init: Partial<Record<DofKey, number>> = {};
+        for (const k of dofKeys) init[k] = 0;
+        patchSupport(idx, init);
+      }
+      return;
+    }
+    setCustomRows((prev) => ({ ...prev, [idx]: false }));
     const preset = presets.find((p) => p.key === presetKey);
     if (!preset) return;
     const cleared: Partial<Record<DofKey, number | null>> = {};
@@ -169,8 +242,20 @@ function SupportsSection({
     patchSupport(idx, cleared);
   };
 
-  const toggleDof = (idx: number, key: DofKey, checked: boolean) => {
-    patchSupport(idx, { [key]: checked ? 0 : null });
+  const removeSupport = (idx: number) => {
+    setCustomRows((prev) => {
+      const next: Record<number, boolean> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        const ki = Number(k);
+        if (ki < idx) next[ki] = v;
+        else if (ki > idx) next[ki - 1] = v;
+      }
+      return next;
+    });
+    updateModel((m) => ({
+      ...m,
+      supports: m.supports.filter((_, i) => i !== idx),
+    }));
   };
 
   return (
@@ -184,13 +269,17 @@ function SupportsSection({
     >
       {model.supports.length === 0 ? (
         <Hint>
-          No supports defined. Add constraints to prevent rigid-body motion (zero or non-zero
+          No supports defined. Add constraints to prevent rigid-body motion (zero or custom non-zero
           prescribed displacements).
         </Hint>
       ) : (
         <div className="space-y-2.5">
           {model.supports.map((bc, idx) => {
-            const presetVal = matchPreset(type, bc);
+            const matched = matchPreset(type, bc);
+            const presetVal = customRows[idx] ? 'custom' : matched;
+            const activeKeys = dofKeys.filter((k) => bc[k] !== null && bc[k] !== undefined);
+            const shownKeys = activeKeys.length > 0 ? activeKeys : [dofKeys[0]];
+
             return (
               <div
                 key={idx}
@@ -206,7 +295,8 @@ function SupportsSection({
                     {is1D ? (
                       model.keypoints.map((k) => (
                         <option key={k.id} value={`kp:${k.id}`}>
-                          Keypoint K{k.id} ({k.x}, {k.y})
+                          K{k.id} ({formatNum(cleanScale(k.x, lFactor))},{' '}
+                          {formatNum(cleanScale(k.y, lFactor))} {units.length})
                         </option>
                       ))
                     ) : (
@@ -226,7 +316,8 @@ function SupportsSection({
                         <optgroup label="Polygon Vertices">
                           {model.vertices.map((v) => (
                             <option key={`v-${v.id}`} value={`vertex:${v.id}`}>
-                              Vertex V{v.id} ({v.x}, {v.y})
+                              V{v.id} ({formatNum(cleanScale(v.x, lFactor))},{' '}
+                              {formatNum(cleanScale(v.y, lFactor))} {units.length})
                             </option>
                           ))}
                         </optgroup>
@@ -238,8 +329,8 @@ function SupportsSection({
                   </SelectField>
 
                   <SelectField
-                    ariaLabel={`Support ${idx + 1} preset`}
-                    className="w-40"
+                    ariaLabel={`Support ${idx + 1} type`}
+                    className="w-42"
                     value={presetVal}
                     onChange={(v) => applyPreset(idx, v)}
                   >
@@ -251,44 +342,37 @@ function SupportsSection({
                     <option value="custom">Custom / Non-zero</option>
                   </SelectField>
 
-                  <IconBtn
-                    title="Delete support"
-                    onClick={() =>
-                      updateModel((m) => ({
-                        ...m,
-                        supports: m.supports.filter((_, i) => i !== idx),
-                      }))
-                    }
-                  >
+                  <IconBtn title="Delete support" onClick={() => removeSupport(idx)}>
                     ✕
                   </IconBtn>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  {dofKeys.map((k) => {
-                    const active = bc[k] !== null && bc[k] !== undefined;
+                <div
+                  className={`grid gap-2 ${
+                    shownKeys.length > 1 ? 'grid-cols-2' : 'grid-cols-1'
+                  }`}
+                >
+                  {shownKeys.map((k) => {
                     const label = dofLabels[k] ?? k;
+                    const isRot = dofUnit(k) === 'rad';
+                    const factor = isRot ? 1 : lFactor;
+                    const unitStr = isRot ? 'rad' : units.length;
                     return (
-                      <div key={k} className="flex items-center gap-1.5">
-                        <label className="flex items-center gap-1 text-xs text-slate-300 select-none cursor-pointer shrink-0">
-                          <input
-                            type="checkbox"
-                            checked={active}
-                            onChange={(e) => toggleDof(idx, k, e.target.checked)}
-                            className="accent-sky-500"
-                          />
-                          <span className="font-mono">{label}</span>
-                        </label>
-                        {active ? (
-                          <NumField
-                            ariaLabel={`Support ${idx + 1} ${k}`}
-                            value={bc[k] ?? 0}
-                            unit={dofUnit(k)}
-                            onChange={(val) => patchSupport(idx, { [k]: val })}
-                          />
-                        ) : (
-                          <span className="text-[11px] italic text-slate-600">free</span>
-                        )}
+                      <div key={k} className="flex items-center gap-2">
+                        <span className="font-mono text-xs text-slate-400 shrink-0">{label}</span>
+                        <ScaledNumField
+                          ariaLabel={`Support ${idx + 1} ${k} distance`}
+                          className="flex-1"
+                          value={bc[k] ?? 0}
+                          factor={factor}
+                          unit={unitStr}
+                          onChange={(val) => {
+                            if (val !== 0) {
+                              setCustomRows((prev) => ({ ...prev, [idx]: true }));
+                            }
+                            patchSupport(idx, { [k]: val });
+                          }}
+                        />
                       </div>
                     );
                   })}
@@ -305,14 +389,21 @@ function SupportsSection({
 function PointLoadsSection({
   model,
   updateModel,
+  units,
+  onChangeUnits,
   canAdd,
 }: {
   model: FeaModel;
   updateModel: UpdateModel;
+  units: UnitSystem;
+  onChangeUnits: (patch: Partial<UnitSystem>) => void;
   canAdd: boolean;
 }) {
   const type = model.analysisType;
   const is1D = usesMembers(type);
+  const fFactor = forceFactor(units.force);
+  const fUnit = units.force;
+  const mUnit = momentLabel(units.force);
 
   const addLoad = () => {
     if (!canAdd) return;
@@ -342,9 +433,17 @@ function PointLoadsSection({
     <Section
       title="Concentrated Point Loads"
       actions={
-        <Btn size="xs" onClick={addLoad} disabled={!canAdd}>
-          + Point Load
-        </Btn>
+        <>
+          <SegmentedToggle
+            ariaLabel="Force unit"
+            options={FORCE_OPTIONS}
+            value={units.force}
+            onChange={(force) => onChangeUnits({ force })}
+          />
+          <Btn size="xs" onClick={addLoad} disabled={!canAdd}>
+            + Point Load
+          </Btn>
+        </>
       }
     >
       {model.pointLoads.length === 0 ? (
@@ -353,10 +452,10 @@ function PointLoadsSection({
         <table className="w-full table-fixed">
           <thead>
             <tr>
-              <th className={`${TH} w-20`}>Target</th>
-              {type !== 'beam' && <th className={TH}>Fₓ (N)</th>}
-              {type !== 'bar' && <th className={TH}>Fᵧ (N)</th>}
-              {type === 'beam' && <th className={TH}>M_z (N·m)</th>}
+              <th className={`${TH} w-18`}>Target</th>
+              {type !== 'beam' && <th className={TH}>Fₓ ({fUnit})</th>}
+              {type !== 'bar' && <th className={TH}>Fᵧ ({fUnit})</th>}
+              {type === 'beam' && <th className={TH}>M_z ({mUnit})</th>}
               <th className={`${TH} w-7`} />
             </tr>
           </thead>
@@ -386,27 +485,30 @@ function PointLoadsSection({
                 </td>
                 {type !== 'beam' && (
                   <td className={TD}>
-                    <NumField
+                    <ScaledNumField
                       ariaLabel={`Point load ${idx + 1} Fx`}
                       value={pl.fx}
+                      factor={fFactor}
                       onChange={(fx) => patchLoad(idx, { fx })}
                     />
                   </td>
                 )}
                 {type !== 'bar' && (
                   <td className={TD}>
-                    <NumField
+                    <ScaledNumField
                       ariaLabel={`Point load ${idx + 1} Fy`}
                       value={pl.fy}
+                      factor={fFactor}
                       onChange={(fy) => patchLoad(idx, { fy })}
                     />
                   </td>
                 )}
                 {type === 'beam' && (
                   <td className={TD}>
-                    <NumField
+                    <ScaledNumField
                       ariaLabel={`Point load ${idx + 1} Mz`}
                       value={pl.mz}
+                      factor={fFactor}
                       onChange={(mz) => patchLoad(idx, { mz })}
                     />
                   </td>
@@ -439,12 +541,18 @@ function PointLoadsSection({
 function DistributedLoadsSection({
   model,
   updateModel,
+  units,
+  onChangeUnits,
 }: {
   model: FeaModel;
   updateModel: UpdateModel;
+  units: UnitSystem;
+  onChangeUnits: (patch: Partial<UnitSystem>) => void;
 }) {
   const isBar = model.analysisType === 'bar';
   const hasMembers = model.members.length > 0;
+  const fFactor = forceFactor(units.force);
+  const qUnit = lineLoadLabel(units.force);
 
   const addDist = () => {
     if (!hasMembers) return;
@@ -463,18 +571,26 @@ function DistributedLoadsSection({
 
   return (
     <Section
-      title={isBar ? 'Distributed Axial Loads qₓ(x)' : 'Distributed Transverse Loads wᵧ'}
+      title={isBar ? 'Distributed Axial Loads' : 'Distributed Transverse Loads'}
       actions={
-        <Btn size="xs" onClick={addDist} disabled={!hasMembers}>
-          + Member Load
-        </Btn>
+        <>
+          <SegmentedToggle
+            ariaLabel="Distributed load force unit"
+            options={FORCE_OPTIONS}
+            value={units.force}
+            onChange={(force) => onChangeUnits({ force })}
+          />
+          <Btn size="xs" onClick={addDist} disabled={!hasMembers}>
+            + Member Load
+          </Btn>
+        </>
       }
     >
       {model.distributedLoads.length === 0 ? (
         <Hint>
           No distributed member loads.{' '}
           {isBar
-            ? 'Set qₓ start = qₓ end for uniform axial load, or different values for linear variation.'
+            ? 'Set q₁ = q₂ for uniform axial load, or different values for linear variation.'
             : 'Negative wᵧ acts downward (-y).'}
         </Hint>
       ) : (
@@ -484,11 +600,11 @@ function DistributedLoadsSection({
               <th className={`${TH} w-16`}>Member</th>
               {isBar ? (
                 <>
-                  <th className={TH}>q₁ start (N/m)</th>
-                  <th className={TH}>q₂ end (N/m)</th>
+                  <th className={TH}>q₁ ({qUnit})</th>
+                  <th className={TH}>q₂ ({qUnit})</th>
                 </>
               ) : (
-                <th className={TH}>wᵧ (N/m)</th>
+                <th className={TH}>wᵧ ({qUnit})</th>
               )}
               <th className={`${TH} w-7`} />
             </tr>
@@ -513,9 +629,10 @@ function DistributedLoadsSection({
                 {isBar ? (
                   <>
                     <td className={TD}>
-                      <NumField
+                      <ScaledNumField
                         ariaLabel={`Distributed load ${idx + 1} q1`}
                         value={dl.qx ?? 0}
+                        factor={fFactor}
                         onChange={(qx) =>
                           patchDist(idx, {
                             qx,
@@ -525,18 +642,20 @@ function DistributedLoadsSection({
                       />
                     </td>
                     <td className={TD}>
-                      <NumField
+                      <ScaledNumField
                         ariaLabel={`Distributed load ${idx + 1} q2`}
                         value={dl.qx_end ?? dl.qx ?? 0}
+                        factor={fFactor}
                         onChange={(qx_end) => patchDist(idx, { qx_end })}
                       />
                     </td>
                   </>
                 ) : (
                   <td className={TD}>
-                    <NumField
+                    <ScaledNumField
                       ariaLabel={`Distributed load ${idx + 1} wy`}
                       value={dl.wy ?? 0}
+                      factor={fFactor}
                       onChange={(wy) => patchDist(idx, { wy })}
                     />
                   </td>
@@ -566,11 +685,17 @@ function DistributedLoadsSection({
 function EdgeTractionsSection({
   model,
   updateModel,
+  units,
+  onChangeUnits,
 }: {
   model: FeaModel;
   updateModel: UpdateModel;
+  units: UnitSystem;
+  onChangeUnits: (patch: Partial<UnitSystem>) => void;
 }) {
   const canAdd = model.vertices.length >= 2;
+  const sFactor = stressFactor(units.stress);
+  const sUnit = units.stress;
 
   const addTraction = () => {
     if (!canAdd) return;
@@ -586,25 +711,31 @@ function EdgeTractionsSection({
 
   return (
     <Section
-      title="Boundary Edge Tractions (Pa)"
+      title="Boundary Edge Tractions"
       actions={
-        <Btn size="xs" onClick={addTraction} disabled={!canAdd}>
-          + Edge Traction
-        </Btn>
+        <>
+          <SegmentedToggle
+            ariaLabel="Edge traction unit"
+            options={STRESS_OPTIONS}
+            value={units.stress}
+            onChange={(stress) => onChangeUnits({ stress })}
+          />
+          <Btn size="xs" onClick={addTraction} disabled={!canAdd}>
+            + Edge Traction
+          </Btn>
+        </>
       }
     >
       {model.edgeTractions.length === 0 ? (
-        <Hint>
-          No boundary tractions. Tractions (tₓ, tᵧ) are in Pascals (N/m²), e.g. 100e6 for 100 MPa.
-        </Hint>
+        <Hint>No boundary tractions. Tractions (tₓ, tᵧ) act uniformly along the selected polygon edge.</Hint>
       ) : (
         <div className="space-y-2">
           <table className="w-full table-fixed">
             <thead>
               <tr>
                 <th className={`${TH} w-24`}>Edge</th>
-                <th className={TH}>tₓ (Pa)</th>
-                <th className={TH}>tᵧ (Pa)</th>
+                <th className={TH}>tₓ ({sUnit})</th>
+                <th className={TH}>tᵧ ({sUnit})</th>
                 <th className={`${TH} w-7`} />
               </tr>
             </thead>
@@ -615,7 +746,7 @@ function EdgeTractionsSection({
                   <tr
                     key={idx}
                     className="border-t border-slate-800/70"
-                    title={`|t| = ${formatSI(mag, 'Pa')}`}
+                    title={`|t| = ${formatStress(mag, sUnit)}`}
                   >
                     <td className={TD}>
                       <SelectField
@@ -635,16 +766,18 @@ function EdgeTractionsSection({
                       </SelectField>
                     </td>
                     <td className={TD}>
-                      <NumField
+                      <ScaledNumField
                         ariaLabel={`Edge traction ${idx + 1} tx`}
                         value={tr.tx}
+                        factor={sFactor}
                         onChange={(tx) => patchTraction(idx, { tx })}
                       />
                     </td>
                     <td className={TD}>
-                      <NumField
+                      <ScaledNumField
                         ariaLabel={`Edge traction ${idx + 1} ty`}
                         value={tr.ty}
+                        factor={sFactor}
                         onChange={(ty) => patchTraction(idx, { ty })}
                       />
                     </td>
@@ -669,7 +802,10 @@ function EdgeTractionsSection({
           <Hint>
             Active tractions:{' '}
             {model.edgeTractions
-              .map((t) => `E${t.edge_index} (${formatSI(t.tx, 'Pa')}, ${formatSI(t.ty, 'Pa')})`)
+              .map(
+                (t) =>
+                  `E${t.edge_index} (${formatStress(t.tx, sUnit)}, ${formatStress(t.ty, sUnit)})`,
+              )
               .join(' · ')}
           </Hint>
         </div>

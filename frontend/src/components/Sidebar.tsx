@@ -1,5 +1,5 @@
 import type { AnalysisType, FeaModel, MeshData } from '../types/fea';
-import type { MeshStatus, TabKey } from '../types/ui';
+import type { MeshStatus, TabKey, UnitSystem } from '../types/ui';
 import GeometryPanel from './panels/GeometryPanel';
 import PropertiesPanel from './panels/PropertiesPanel';
 import LoadsPanel from './panels/LoadsPanel';
@@ -11,6 +11,8 @@ interface Props {
   onSelectTab: (t: TabKey) => void;
   model: FeaModel;
   updateModel: (fn: (m: FeaModel) => FeaModel) => void;
+  units: UnitSystem;
+  onChangeUnits: (patch: Partial<UnitSystem>) => void;
   onChangeAnalysisType: (t: AnalysisType) => void;
   onLoadTemplate: () => void;
   onClear: () => void;
@@ -71,6 +73,8 @@ export default function Sidebar(props: Props) {
           <GeometryPanel
             model={props.model}
             updateModel={props.updateModel}
+            lengthUnit={props.units.length}
+            onChangeLengthUnit={(length) => props.onChangeUnits({ length })}
             onChangeAnalysisType={props.onChangeAnalysisType}
             onLoadTemplate={props.onLoadTemplate}
             onClear={props.onClear}
@@ -80,6 +84,8 @@ export default function Sidebar(props: Props) {
           <PropertiesPanel
             model={props.model}
             updateModel={props.updateModel}
+            units={props.units}
+            onChangeUnits={props.onChangeUnits}
             mesh={props.mesh}
             meshStatus={props.meshStatus}
             meshing={props.meshing}
@@ -91,6 +97,8 @@ export default function Sidebar(props: Props) {
           <LoadsPanel
             model={props.model}
             updateModel={props.updateModel}
+            units={props.units}
+            onChangeUnits={props.onChangeUnits}
             mesh={props.mesh}
             meshStatus={props.meshStatus}
             meshing={props.meshing}

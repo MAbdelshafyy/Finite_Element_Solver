@@ -23,6 +23,9 @@ class MemberInput(BaseModel):
     n_subdivisions: Optional[int] = Field(
         None, ge=1, description="Number of equal finite elements along member"
     )
+    element_length: Optional[float] = Field(
+        None, gt=0, description="Target element length along member (m)"
+    )
     E: Optional[float] = Field(None, gt=0, description="Optional Young's modulus override (Pa)")
     A: Optional[float] = Field(None, gt=0, description="Optional cross-section area override (m^2)")
     I: Optional[float] = Field(None, gt=0, description="Optional moment of inertia override (m^4)")
@@ -44,6 +47,9 @@ class MeshRequest(BaseModel):
     keypoints: list[Keypoint] = Field(default_factory=list)
     members: list[MemberInput] = Field(default_factory=list)
     default_subdivisions: Optional[int] = Field(None, ge=1)
+    default_element_length: Optional[float] = Field(
+        None, gt=0, description="Default target 1D element length (m)"
+    )
     vertices: list[PolygonVertex] = Field(default_factory=list)
     element_size: float = Field(0.2, gt=0, description="Target 2D mesh element size h (m)")
 

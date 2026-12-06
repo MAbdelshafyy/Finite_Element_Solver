@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import type { AnalysisType, FeaModel } from '../../types/fea';
+import type { LengthUnit } from '../../types/ui';
 import {
   ANALYSIS_INFO,
   ANALYSIS_TYPES,
@@ -16,21 +17,42 @@ import {
   validateGeometry,
 } from '../../model/geometry';
 import { formatNum } from '../../utils/format';
-import { Btn, Callout, Hint, IconBtn, NumField, Section, SelectField, TD, TH } from '../ui';
+import { cleanScale, lengthFactor } from '../../utils/units';
+import {
+  Btn,
+  Callout,
+  Hint,
+  IconBtn,
+  ScaledNumField,
+  Section,
+  SegmentedToggle,
+  SelectField,
+  TD,
+  TH,
+} from '../ui';
 
 type UpdateModel = (fn: (m: FeaModel) => FeaModel) => void;
 
 interface Props {
   model: FeaModel;
   updateModel: UpdateModel;
+  lengthUnit: LengthUnit;
+  onChangeLengthUnit: (u: LengthUnit) => void;
   onChangeAnalysisType: (t: AnalysisType) => void;
   onLoadTemplate: () => void;
   onClear: () => void;
 }
 
+const LENGTH_OPTIONS: readonly { value: LengthUnit; label: string }[] = [
+  { value: 'm', label: 'm' },
+  { value: 'mm', label: 'mm' },
+];
+
 export default function GeometryPanel({
   model,
   updateModel,
+  lengthUnit,
+  onChangeLengthUnit,
   onChangeAnalysisType,
   onLoadTemplate,
   onClear,
@@ -72,6 +94,12 @@ export default function GeometryPanel({
         title="Geometry"
         actions={
           <>
+            <SegmentedToggle
+              ariaLabel="Geometry and grid length unit"
+              options={LENGTH_OPTIONS}
+              value={lengthUnit}
+              onChange={onChangeLengthUnit}
+            />
             <Btn size="xs" onClick={onLoadTemplate} title="Replace the model with the example for this analysis type">
               Load example
             </Btn>
@@ -83,15 +111,15 @@ export default function GeometryPanel({
       >
         {usesMembers(type) ? (
           <>
-            <KeypointTable model={model} updateModel={updateModel} />
-            <MemberTable model={model} updateModel={updateModel} />
+            <KeypointTable model={model} updateModel={updateModel} lengthUnit={lengthUnit} />
+            <MemberTable model={model} updateModel={updateModel} lengthUnit={lengthUnit} />
           </>
         ) : (
-          <VertexTable model={model} updateModel={updateModel} />
+          <VertexTable model={model} updateModel={updateModel} lengthUnit={lengthUnit} />
         )}
         <Hint>
           Tip: use the viewport toolbar to add {usesMembers(type) ? 'keypoints (P) and members (M)' : 'vertices (P)'} by
-          clicking on the canvas. Coordinates are in metres.
+          clicking on the canvas. Coordinates are in {lengthUnit === 'mm' ? 'millimetres (mm)' : 'metres (m)'} (synced with Grid).
         </Hint>
       </Section>
 
@@ -108,8 +136,17 @@ export default function GeometryPanel({
   );
 }
 
-function KeypointTable({ model, updateModel }: { model: FeaModel; updateModel: UpdateModel }) {
+function KeypointTable({
+  model,
+  updateModel,
+  lengthUnit,
+}: {
+  model: FeaModel;
+  updateModel: UpdateModel;
+  lengthUnit: LengthUnit;
+}) {
   const lockY = isAxisLocked(model.analysisType);
+  const lFactor = lengthFactor(lengthUnit);
   const setKp = (id: number, patch: { x?: number; y?: number }) =>
     updateModel((m) => ({
       ...m,
@@ -139,8 +176,8 @@ function KeypointTable({ model, updateModel }: { model: FeaModel; updateModel: U
           <thead>
             <tr>
               <th className={`${TH} w-12`}>ID</th>
-              <th className={TH}>x (m)</th>
-              <th className={TH}>y (m)</th>
+              <th className={TH}>x ({lengthUnit})</th>
+              <th className={TH}>y ({lengthUnit})</th>
               <th className={`${TH} w-7`} />
             </tr>
           </thead>
@@ -149,12 +186,18 @@ function KeypointTable({ model, updateModel }: { model: FeaModel; updateModel: U
               <tr key={k.id} className="border-t border-slate-800/70">
                 <td className={`${TD} font-mono text-xs text-slate-300`}>K{k.id}</td>
                 <td className={TD}>
-                  <NumField ariaLabel={`K${k.id} x`} value={k.x} onChange={(v) => setKp(k.id, { x: v })} />
+                  <ScaledNumField
+                    ariaLabel={`K${k.id} x`}
+                    value={k.x}
+                    factor={lFactor}
+                    onChange={(v) => setKp(k.id, { x: v })}
+                  />
                 </td>
                 <td className={TD}>
-                  <NumField
+                  <ScaledNumField
                     ariaLabel={`K${k.id} y`}
                     value={k.y}
+                    factor={lFactor}
                     disabled={lockY}
                     onChange={(v) => setKp(k.id, { y: v })}
                   />
@@ -176,8 +219,17 @@ function KeypointTable({ model, updateModel }: { model: FeaModel; updateModel: U
   );
 }
 
-function MemberTable({ model, updateModel }: { model: FeaModel; updateModel: UpdateModel }) {
+function MemberTable({
+  model,
+  updateModel,
+  lengthUnit,
+}: {
+  model: FeaModel;
+  updateModel: UpdateModel;
+  lengthUnit: LengthUnit;
+}) {
   const kps = model.keypoints;
+  const lFactor = lengthFactor(lengthUnit);
   const setMember = (id: number, patch: { start_kp?: number; end_kp?: number }) =>
     updateModel((m) => ({
       ...m,
@@ -211,7 +263,7 @@ function MemberTable({ model, updateModel }: { model: FeaModel; updateModel: Upd
               <th className={`${TH} w-12`}>ID</th>
               <th className={TH}>Start</th>
               <th className={TH}>End</th>
-              <th className={`${TH} w-16 text-right`}>L (m)</th>
+              <th className={`${TH} w-20 text-right`}>L ({lengthUnit})</th>
               <th className={`${TH} w-7`} />
             </tr>
           </thead>
@@ -248,7 +300,7 @@ function MemberTable({ model, updateModel }: { model: FeaModel; updateModel: Upd
                   </SelectField>
                 </td>
                 <td className={`${TD} text-right font-mono text-[11px] text-slate-400`}>
-                  {formatNum(memberLength(model, mm.id))}
+                  {formatNum(cleanScale(memberLength(model, mm.id), lFactor))}
                 </td>
                 <td className={TD}>
                   <IconBtn title={`Delete M${mm.id}`} onClick={() => updateModel((m) => deleteMember(m, mm.id))}>
@@ -264,9 +316,21 @@ function MemberTable({ model, updateModel }: { model: FeaModel; updateModel: Upd
   );
 }
 
-function VertexTable({ model, updateModel }: { model: FeaModel; updateModel: UpdateModel }) {
+function VertexTable({
+  model,
+  updateModel,
+  lengthUnit,
+}: {
+  model: FeaModel;
+  updateModel: UpdateModel;
+  lengthUnit: LengthUnit;
+}) {
   const verts = model.vertices;
+  const lFactor = lengthFactor(lengthUnit);
   const area = polygonSignedArea(verts);
+  const areaScaled = cleanScale(Math.abs(area), lengthUnit === 'mm' ? 1e6 : 1);
+  const areaUnitStr = lengthUnit === 'mm' ? 'mm²' : 'm²';
+
   const setV = (index: number, patch: { x?: number; y?: number }) =>
     updateModel((m) => ({
       ...m,
@@ -279,7 +343,6 @@ function VertexTable({ model, updateModel }: { model: FeaModel; updateModel: Upd
       if (n === 0) return { ...m, vertices: [{ id, x: 0, y: 0 }] };
       const last = m.vertices[n - 1];
       const first = m.vertices[0];
-      // place new vertex midway along the closing edge so the polygon stays simple
       const x = n >= 2 ? (last.x + first.x) / 2 : last.x + 1;
       const y = n >= 2 ? (last.y + first.y) / 2 : last.y;
       return { ...m, vertices: [...m.vertices, { id, x, y }] };
@@ -300,9 +363,9 @@ function VertexTable({ model, updateModel }: { model: FeaModel; updateModel: Upd
           <thead>
             <tr>
               <th className={`${TH} w-11`}>ID</th>
-              <th className={TH}>x (m)</th>
-              <th className={TH}>y (m)</th>
-              <th className={`${TH} w-[4.5rem]`}>Edge →</th>
+              <th className={TH}>x ({lengthUnit})</th>
+              <th className={TH}>y ({lengthUnit})</th>
+              <th className={`${TH} w-[4.8rem]`}>Edge →</th>
               <th className={`${TH} w-7`} />
             </tr>
           </thead>
@@ -314,17 +377,27 @@ function VertexTable({ model, updateModel }: { model: FeaModel; updateModel: Upd
                 <tr key={v.id} className="border-t border-slate-800/70">
                   <td className={`${TD} font-mono text-xs text-slate-300`}>V{v.id}</td>
                   <td className={TD}>
-                    <NumField ariaLabel={`V${v.id} x`} value={v.x} onChange={(x) => setV(i, { x })} />
+                    <ScaledNumField
+                      ariaLabel={`V${v.id} x`}
+                      value={v.x}
+                      factor={lFactor}
+                      onChange={(x) => setV(i, { x })}
+                    />
                   </td>
                   <td className={TD}>
-                    <NumField ariaLabel={`V${v.id} y`} value={v.y} onChange={(y) => setV(i, { y })} />
+                    <ScaledNumField
+                      ariaLabel={`V${v.id} y`}
+                      value={v.y}
+                      factor={lFactor}
+                      onChange={(y) => setV(i, { y })}
+                    />
                   </td>
                   <td className={`${TD} font-mono text-[10px] leading-tight text-slate-400`}>
                     {verts.length >= 2 ? (
                       <>
                         <span className="text-orange-300">E{i}</span> → V{nextV.id}
                         <br />
-                        {formatNum(L)} m
+                        {formatNum(cleanScale(L, lFactor))} {lengthUnit}
                       </>
                     ) : (
                       '—'
@@ -343,8 +416,8 @@ function VertexTable({ model, updateModel }: { model: FeaModel; updateModel: Upd
       )}
       {verts.length >= 3 && (
         <Hint>
-          Area = {formatNum(Math.abs(area))} m² · {area >= 0 ? 'counter-clockwise' : 'clockwise'} ordering. Edge Eᵢ joins
-          Vᵢ to the next vertex; deleting a vertex merges its two edges.
+          Area = {formatNum(areaScaled)} {areaUnitStr} · {area >= 0 ? 'counter-clockwise' : 'clockwise'} ordering. Edge Eᵢ
+          joins Vᵢ to the next vertex; deleting a vertex merges its two edges.
         </Hint>
       )}
     </div>

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { cleanScale } from '../utils/units';
 
 // ---------- Numeric input ----------
 
@@ -115,6 +116,72 @@ export function OptionalNumField(
 ) {
   const { onChange, value, ...rest } = props;
   return <NumInput {...rest} value={value} allowEmpty onCommit={onChange} />;
+}
+
+/** Numeric input backed by SI base units internally, scaled by `factor` for display/editing. */
+export function ScaledNumField(
+  props: BaseNumProps & { value: number; factor: number; onChange: (siVal: number) => void },
+) {
+  const { value, factor, onChange, ...rest } = props;
+  return (
+    <NumField
+      {...rest}
+      value={cleanScale(value, factor)}
+      onChange={(disp) => onChange(cleanScale(disp, 1 / factor))}
+    />
+  );
+}
+
+/** Optional numeric input backed by SI base units internally, scaled by `factor` for display/editing. */
+export function ScaledOptionalNumField(
+  props: BaseNumProps & {
+    value: number | null | undefined;
+    factor: number;
+    onChange: (siVal: number | null) => void;
+  },
+) {
+  const { value, factor, onChange, ...rest } = props;
+  return (
+    <OptionalNumField
+      {...rest}
+      value={value === null || value === undefined ? null : cleanScale(value, factor)}
+      onChange={(disp) => onChange(disp === null ? null : cleanScale(disp, 1 / factor))}
+    />
+  );
+}
+
+/** Compact segmented toggle for switching units or meshing modes. */
+export function SegmentedToggle<T extends string>(props: {
+  options: readonly { value: T; label: string }[];
+  value: T;
+  onChange: (next: T) => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={props.ariaLabel}
+      className="inline-flex items-center rounded border border-slate-700 bg-slate-950/80 p-0.5"
+    >
+      {props.options.map((opt) => {
+        const active = opt.value === props.value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            onClick={() => props.onChange(opt.value)}
+            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+              active
+                ? 'bg-sky-600 text-white shadow-xs'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 // ---------- Layout primitives ----------

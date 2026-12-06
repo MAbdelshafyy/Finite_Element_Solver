@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, errorMessage } from './api/client';
 import type { AnalysisType, FeaModel, MeshData } from './types/fea';
 import {
+  DEFAULT_UNITS,
   DEFAULT_VIEW_OPTIONS,
   type MeshStatus,
   type TabKey,
   type ToolMode,
+  type UnitSystem,
   type ViewOptions,
 } from './types/ui';
 import { ANALYSIS_INFO, createEmpty, createTemplate, usesMembers } from './model/presets';
@@ -24,6 +26,7 @@ export default function App() {
 
   const [tool, setTool] = useState<ToolMode>('select');
   const [view, setView] = useState<ViewOptions>(DEFAULT_VIEW_OPTIONS);
+  const [units, setUnits] = useState<UnitSystem>(DEFAULT_UNITS);
   const [fitTrigger, setFitTrigger] = useState(0);
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
 
@@ -176,7 +179,7 @@ export default function App() {
             />
             <span className="font-mono text-[11px] text-slate-300">
               {meshStatus === 'fresh' && mesh
-                ? `${mesh.nodes.length} nodes · ${mesh.elements.length} elems`
+                ? `${mesh.nodes.length} Nodes · ${mesh.elements.length} Elements`
                 : meshStatus === 'stale'
                   ? 'Mesh stale'
                   : 'Unmeshed'}
@@ -220,6 +223,8 @@ export default function App() {
           onSelectTab={setActiveTab}
           model={model}
           updateModel={updateModel}
+          units={units}
+          onChangeUnits={(patch) => setUnits((u) => ({ ...u, ...patch }))}
           onChangeAnalysisType={handleChangeAnalysisType}
           onLoadTemplate={handleLoadTemplate}
           onClear={handleClear}
@@ -241,6 +246,8 @@ export default function App() {
           onChangeTool={setTool}
           view={view}
           onChangeView={(patch) => setView((v) => ({ ...v, ...patch }))}
+          units={units}
+          onChangeUnits={(patch) => setUnits((u) => ({ ...u, ...patch }))}
           fitTrigger={fitTrigger}
         />
       </div>

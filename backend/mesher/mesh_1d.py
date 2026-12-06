@@ -75,9 +75,21 @@ def generate_mesh_1d(req: MeshRequest) -> MeshData:
                 kp_a, kp_b = kp_b, kp_a
                 start_kp_id, end_kp_id = end_kp_id, start_kp_id
 
-        n_sub = m.n_subdivisions if m.n_subdivisions is not None else default_sub
+        if m.n_subdivisions is not None:
+            n_sub = m.n_subdivisions
+        elif m.element_length is not None:
+            n_sub = max(1, math.ceil(length / m.element_length - 1e-9))
+        elif req.default_element_length is not None:
+            n_sub = max(1, math.ceil(length / req.default_element_length - 1e-9))
+        else:
+            n_sub = default_sub
+
         if n_sub < 1:
             raise ValueError(f"Member {m.id} n_subdivisions must be >= 1.")
+        if n_sub > 500:
+            raise ValueError(
+                f"Member {m.id} element length is too small ({n_sub} elements > 500 max per member)."
+            )
 
         start_node_id = get_or_create_kp_node(start_kp_id)
         end_node_id = get_or_create_kp_node(end_kp_id)

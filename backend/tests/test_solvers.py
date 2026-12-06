@@ -283,3 +283,27 @@ def test_fastapi_endpoints_integration() -> None:
     assert [b.id for b in bms] == [b.id for b in run_all_benchmarks()]
     truss_bm = get_benchmark_by_id("truss_logan_3_5")
     assert truss_bm.id == "truss_logan_3_5"
+
+
+def test_mesh_1d_by_element_length() -> None:
+    """Verify 1D meshing by default_element_length and per-member element_length override."""
+    req = MeshRequest(
+        analysis_type="beam",
+        keypoints=[
+            Keypoint(id=1, x=0.0),
+            Keypoint(id=2, x=2.0),
+            Keypoint(id=3, x=5.0),
+        ],
+        members=[
+            MemberInput(id=1, start_kp=1, end_kp=2),
+            MemberInput(id=2, start_kp=2, end_kp=3, element_length=1.0),
+        ],
+        default_element_length=0.5,
+    )
+    mesh = generate_mesh_1d(req)
+    # Member 1 (2.0 m / 0.5 m) -> 4 elements; Member 2 (3.0 m / 1.0 m) -> 3 elements
+    assert len(mesh.member_to_elements[1]) == 4
+    assert len(mesh.member_to_elements[2]) == 3
+    assert len(mesh.elements) == 7
+    assert len(mesh.nodes) == 8
+

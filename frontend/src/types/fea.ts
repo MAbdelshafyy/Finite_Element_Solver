@@ -5,6 +5,7 @@
 
 export type AnalysisType = 'bar' | 'truss' | 'beam' | 'plane_stress';
 export type DofKey = 'ux' | 'uy' | 'theta_z';
+export type MeshSizingMode = 'divisions' | 'length';
 
 // ---------- Geometry & meshing ----------
 
@@ -19,6 +20,7 @@ export interface MemberInput {
   start_kp: number;
   end_kp: number;
   n_subdivisions?: number | null;
+  element_length?: number | null;
   E?: number | null;
   A?: number | null;
   I?: number | null;
@@ -36,6 +38,7 @@ export interface MeshRequest {
   keypoints?: Keypoint[];
   members?: MemberInput[];
   default_subdivisions?: number | null;
+  default_element_length?: number | null;
   vertices?: PolygonVertex[];
   element_size?: number;
 }
@@ -212,7 +215,9 @@ export interface FeaModel {
   keypoints: Keypoint[];
   members: MemberInput[];
   vertices: PolygonVertex[];
+  meshMode: MeshSizingMode;
   defaultSubdivisions: number;
+  defaultElementLength: number;
   elementSize: number;
   materials: MaterialProperties;
   supports: DisplacementBC[];

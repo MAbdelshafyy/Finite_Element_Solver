@@ -24,7 +24,7 @@ export default function ResultsPanel({ model, mesh, meshStatus }: Props) {
             <div className="text-[10px] uppercase text-slate-500">Mesh Status</div>
             <div className="mt-0.5 font-semibold text-slate-200">
               {meshStatus === 'fresh' && mesh
-                ? `${mesh.nodes.length} N · ${mesh.elements.length} E`
+                ? `${mesh.nodes.length} Nodes · ${mesh.elements.length} Elements`
                 : meshStatus === 'stale'
                   ? 'Out of date'
                   : 'Not meshed'}
@@ -35,7 +35,7 @@ export default function ResultsPanel({ model, mesh, meshStatus }: Props) {
             <div className="mt-0.5 font-mono text-slate-200">{model.supports.length}</div>
           </div>
           <div className="rounded border border-slate-800 bg-slate-950/60 p-2">
-            <div className="text-[10px] uppercase text-slate-500">Load Sets</div>
+            <div className="text-[10px] uppercase text-slate-500">Loads</div>
             <div className="mt-0.5 font-mono text-slate-200">
               {model.pointLoads.length +
                 model.distributedLoads.length +

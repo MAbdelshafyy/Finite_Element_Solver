@@ -6,7 +6,14 @@ import type {
   MeshData,
   PointLoad,
 } from '../types/fea';
-import type { Hover, MeshStatus, ToolMode, ViewOptions } from '../types/ui';
+import type {
+  Hover,
+  LengthUnit,
+  MeshStatus,
+  ToolMode,
+  UnitSystem,
+  ViewOptions,
+} from '../types/ui';
 import { isAxisLocked, usesMembers } from '../model/presets';
 import {
   edgeOutwardNormal,
@@ -19,6 +26,16 @@ import {
   type Vec2,
 } from '../model/geometry';
 import { formatNum, formatSI } from '../utils/format';
+import {
+  cleanScale,
+  formatForce,
+  formatLength,
+  formatLineLoad,
+  formatMoment,
+  formatStress,
+  lengthFactor,
+} from '../utils/units';
+import { SegmentedToggle } from './ui';
 
 interface Props {
   model: FeaModel;
@@ -31,8 +48,15 @@ interface Props {
   onChangeTool: (t: ToolMode) => void;
   view: ViewOptions;
   onChangeView: (patch: Partial<ViewOptions>) => void;
+  units: UnitSystem;
+  onChangeUnits: (patch: Partial<UnitSystem>) => void;
   fitTrigger: number;
 }
+
+const GRID_UNIT_OPTIONS: readonly { value: LengthUnit; label: string }[] = [
+  { value: 'm', label: 'm' },
+  { value: 'mm', label: 'mm' },
+];
 
 interface Camera {
   cx: number;
@@ -318,6 +342,8 @@ export default function Viewport2D({
   onChangeTool,
   view,
   onChangeView,
+  units,
+  onChangeUnits,
   fitTrigger,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -583,7 +609,8 @@ export default function Viewport2D({
       }
       ctx.stroke();
 
-      // Grid tick numbers along axes/edges
+      // Grid tick numbers along axes/edges (scaled to active Grid unit m or mm)
+      const lFac = lengthFactor(units.length);
       ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
       ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
       ctx.textAlign = 'center';
@@ -593,7 +620,7 @@ export default function Viewport2D({
         if (Math.abs(x) < majorStep * 1e-6) continue;
         const [sx] = worldToScreen(x, 0);
         if (sx > 36 && sx < size.w - 36) {
-          ctx.fillText(formatNum(x, 3), sx, labelY);
+          ctx.fillText(formatNum(cleanScale(x, lFac), 4), sx, labelY);
         }
       }
       ctx.textAlign = 'left';
@@ -603,7 +630,7 @@ export default function Viewport2D({
         if (Math.abs(y) < majorStep * 1e-6) continue;
         const [, sy] = worldToScreen(0, y);
         if (sy > 44 && sy < size.h - 36) {
-          ctx.fillText(formatNum(y, 3), labelX, sy);
+          ctx.fillText(formatNum(cleanScale(y, lFac), 4), labelX, sy);
         }
       }
     }
@@ -869,9 +896,12 @@ export default function Viewport2D({
       for (const bc of model.supports) {
         const kind = classifySupport(type, bc);
         const nonZeroBadges: string[] = [];
-        if (bc.ux != null && bc.ux !== 0) nonZeroBadges.push(`uₓ=${formatSI(bc.ux, 'm')}`);
+        if (bc.ux != null && bc.ux !== 0)
+          nonZeroBadges.push(`uₓ=${formatLength(bc.ux, units.length)}`);
         if (bc.uy != null && bc.uy !== 0)
-          nonZeroBadges.push(`${type === 'beam' ? 'v' : 'uᵧ'}=${formatSI(bc.uy, 'm')}`);
+          nonZeroBadges.push(
+            `${type === 'beam' ? 'v' : 'uᵧ'}=${formatLength(bc.uy, units.length)}`,
+          );
         if (bc.theta_z != null && bc.theta_z !== 0)
           nonZeroBadges.push(`θ=${formatSI(bc.theta_z, 'rad')}`);
 
@@ -985,7 +1015,7 @@ export default function Viewport2D({
             }
             drawPill(
               ctx,
-              `wᵧ = ${formatSI(wy, 'N/m')}`,
+              `wᵧ = ${formatLineLoad(wy, units.force)}`,
               0.5 * (sx1 + sx2),
               downward ? topY - 12 : topY + 12,
               '#fde68a',
@@ -1019,8 +1049,8 @@ export default function Viewport2D({
             }
             const label =
               Math.abs(q2 - q1) < 1e-9
-                ? `qₓ = ${formatSI(q1, 'N/m')}`
-                : `qₓ: ${formatSI(q1, 'N/m')} → ${formatSI(q2, 'N/m')}`;
+                ? `qₓ = ${formatLineLoad(q1, units.force)}`
+                : `qₓ: ${formatLineLoad(q1, units.force)} → ${formatLineLoad(q2, units.force)}`;
             drawPill(ctx, label, 0.5 * (sx1 + sx2), yTrack - 15, '#fde68a');
           }
         }
@@ -1073,8 +1103,8 @@ export default function Viewport2D({
           const mid = pts[Math.floor(pts.length / 2)];
           const [mx, my] = worldToScreen(mid[0], mid[1]);
           const parts: string[] = [];
-          if (tr.tx !== 0) parts.push(`tₓ=${formatSI(tr.tx, 'Pa')}`);
-          if (tr.ty !== 0) parts.push(`tᵧ=${formatSI(tr.ty, 'Pa')}`);
+          if (tr.tx !== 0) parts.push(`tₓ=${formatStress(tr.tx, units.stress)}`);
+          if (tr.ty !== 0) parts.push(`tᵧ=${formatStress(tr.ty, units.stress)}`);
           drawPill(
             ctx,
             parts.join(', '),
@@ -1116,7 +1146,7 @@ export default function Viewport2D({
           drawArrowScreen(ctx, startX, startY, endX, endY, '#f97316', 2.4, 8.5);
           const lblX = type === 'beam' && fy < 0 ? startX : endX + ux * 16;
           const lblY = type === 'beam' && fy < 0 ? startY - 12 : endY + uy * 14;
-          drawPill(ctx, formatSI(fMag, 'N'), lblX, lblY, '#fdba74');
+          drawPill(ctx, formatForce(fMag, units.force), lblX, lblY, '#fdba74');
         }
 
         if (type === 'beam' && Math.abs(pl.mz) > 1e-12) {
@@ -1148,7 +1178,7 @@ export default function Viewport2D({
             7,
           );
           ctx.restore();
-          drawPill(ctx, formatSI(pl.mz, 'N·m'), sx, sy + r + 14, '#e9d5ff');
+          drawPill(ctx, formatMoment(pl.mz, units.force), sx, sy + r + 14, '#e9d5ff');
         }
       }
     }
@@ -1172,6 +1202,7 @@ export default function Viewport2D({
     size,
     cam,
     view,
+    units,
     majorStep,
     model,
     mesh,
@@ -1304,7 +1335,10 @@ export default function Viewport2D({
     });
   };
 
-  const hoverDescription = useMemo(() => describeHover(hover, model, mesh), [hover, model, mesh]);
+  const hoverDescription = useMemo(
+    () => describeHover(hover, model, mesh, units.length),
+    [hover, model, mesh, units.length],
+  );
   const is1D = usesMembers(model.analysisType);
 
   return (
@@ -1360,6 +1394,12 @@ export default function Viewport2D({
         <ToggleChip active={view.showGrid} onClick={() => onChangeView({ showGrid: !view.showGrid })}>
           Grid
         </ToggleChip>
+        <SegmentedToggle
+          ariaLabel="Grid length unit (synced with Geometry)"
+          options={GRID_UNIT_OPTIONS}
+          value={units.length}
+          onChange={(length) => onChangeUnits({ length })}
+        />
         <ToggleChip active={view.snap} onClick={() => onChangeView({ snap: !view.snap })}>
           Snap
         </ToggleChip>
@@ -1448,10 +1488,11 @@ export default function Viewport2D({
 
       {/* Bottom-right coordinate & scale HUD */}
       <div className="pointer-events-none absolute bottom-3 right-3 flex items-center gap-3 rounded-md border border-slate-800 bg-slate-900/90 px-2.5 py-1 font-mono text-[11px] text-slate-400 backdrop-blur">
-        <span>Grid: {formatSI(majorStep, 'm')}</span>
+        <span>Grid: {formatLength(majorStep, units.length)}</span>
         {cursorWorld && (
           <span className="text-slate-200">
-            x = {formatNum(cursorWorld[0], 4)} m, y = {formatNum(cursorWorld[1], 4)} m
+            x = {formatLength(cursorWorld[0], units.length)}, y ={' '}
+            {formatLength(cursorWorld[1], units.length)}
           </span>
         )}
         {!is1D && cursorWorld && model.vertices.length >= 3 && (
@@ -1491,25 +1532,30 @@ function resolvePointLoadCoords(
   return null;
 }
 
-function describeHover(hover: Hover | null, model: FeaModel, mesh: MeshData | null): string | null {
+function describeHover(
+  hover: Hover | null,
+  model: FeaModel,
+  mesh: MeshData | null,
+  uLen: LengthUnit,
+): string | null {
   if (!hover) return null;
   switch (hover.kind) {
     case 'keypoint': {
       const k = model.keypoints.find((kp) => kp.id === hover.id);
       if (!k) return null;
-      return `Keypoint K${k.id} · (${formatNum(k.x)} m, ${formatNum(k.y)} m)`;
+      return `Keypoint K${k.id} · (${formatLength(k.x, uLen)}, ${formatLength(k.y, uLen)})`;
     }
     case 'vertex': {
       const v = model.vertices[hover.index];
       if (!v) return null;
-      return `Polygon Vertex V${v.id} · (${formatNum(v.x)} m, ${formatNum(v.y)} m)`;
+      return `Polygon Vertex V${v.id} · (${formatLength(v.x, uLen)}, ${formatLength(v.y, uLen)})`;
     }
     case 'edge': {
       const a = model.vertices[hover.index];
       const b = model.vertices[(hover.index + 1) % model.vertices.length];
       if (!a || !b) return null;
       const L = Math.hypot(b.x - a.x, b.y - a.y);
-      return `Boundary Edge E${hover.index} (V${a.id} → V${b.id}) · L = ${formatNum(L)} m`;
+      return `Boundary Edge E${hover.index} (V${a.id} → V${b.id}) · L = ${formatLength(L, uLen)}`;
     }
     case 'member': {
       const m = model.members.find((mm) => mm.id === hover.id);
@@ -1517,12 +1563,12 @@ function describeHover(hover: Hover | null, model: FeaModel, mesh: MeshData | nu
       const a = model.keypoints.find((k) => k.id === m.start_kp);
       const b = model.keypoints.find((k) => k.id === m.end_kp);
       const L = a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
-      return `Member M${m.id} (K${m.start_kp} → K${m.end_kp}) · L = ${formatNum(L)} m`;
+      return `Member M${m.id} (K${m.start_kp} → K${m.end_kp}) · L = ${formatLength(L, uLen)}`;
     }
     case 'node': {
       const n = mesh?.nodes[hover.id];
       if (!n) return null;
-      return `Mesh Node N${n.id} · (${formatNum(n.x)} m, ${formatNum(n.y)} m)`;
+      return `Mesh Node N${n.id} · (${formatLength(n.x, uLen)}, ${formatLength(n.y, uLen)})`;
     }
     case 'element': {
       const el = mesh?.elements[hover.id];
