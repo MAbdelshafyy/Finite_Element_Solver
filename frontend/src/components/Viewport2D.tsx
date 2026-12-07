@@ -39,6 +39,7 @@ import {
   computeAutoDeformScale,
   extractContourSummary,
   PLANE_STRESS_FIELDS,
+  resolveDeformScale,
   sampleHermiteBeamElement,
 } from '../model/solve';
 import { formatNum, formatSI } from '../utils/format';
@@ -385,8 +386,15 @@ export default function Viewport2D({
     [activeSolution],
   );
 
-  const effScale =
-    activeSolution && postView.showDeformed ? autoScale * postView.deformMultiplier : 0;
+  const effScale = activeSolution ? resolveDeformScale(autoScale, postView) : 0;
+  const isTrueActive = postView.showDeformed && postView.trueScale;
+  const isAutoActive =
+    postView.showDeformed &&
+    !postView.trueScale &&
+    Math.abs(postView.deformMultiplier - 1) < 1e-6;
+  const sliderVal = postView.trueScale
+    ? Math.min(3, Math.max(0, 1 / Math.max(autoScale, 1e-9)))
+    : postView.deformMultiplier;
 
   const contour = useMemo(
     () => extractContourSummary(activeSolution, postView.planeStressField, postView.smooth2D),
@@ -1982,25 +1990,48 @@ export default function Viewport2D({
                 max={3}
                 step={0.05}
                 disabled={!postView.showDeformed}
-                value={postView.deformMultiplier}
+                value={sliderVal}
                 onChange={(e) =>
-                  onChangePostView({ deformMultiplier: Number(e.target.value) })
+                  onChangePostView({
+                    trueScale: false,
+                    deformMultiplier: Number(e.target.value),
+                  })
                 }
                 className="h-1.5 w-24 accent-sky-500 disabled:opacity-40"
               />
-              <span className="min-w-[3.4rem] text-right font-mono text-[10px] text-sky-300">
+              <span className="min-w-[3.2rem] text-right font-mono text-[10px] text-sky-300">
                 {formatNum(effScale, 3)}×
               </span>
-              {Math.abs(postView.deformMultiplier - 1) > 1e-6 && (
-                <button
-                  type="button"
-                  onClick={() => onChangePostView({ deformMultiplier: 1 })}
-                  title="Reset to auto deformation scale"
-                  className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-slate-700"
-                >
-                  Auto
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => onChangePostView({ showDeformed: true, trueScale: true })}
+                title="True Scale (1× physical displacement)"
+                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+                  isTrueActive
+                    ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                    : 'border-slate-700/80 bg-slate-800 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                1×
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onChangePostView({
+                    showDeformed: true,
+                    trueScale: false,
+                    deformMultiplier: 1,
+                  })
+                }
+                title="Auto Scale (ANSYS /DSCALE, AUTO — 5% of max span)"
+                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+                  isAutoActive
+                    ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                    : 'border-slate-700/80 bg-slate-800 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                Auto
+              </button>
             </div>
 
             <span className="h-4 w-px bg-slate-700" />

@@ -8,7 +8,7 @@ import type {
   UnitSystem,
 } from '../types/ui';
 import { ANALYSIS_INFO } from '../model/presets';
-import { computeAutoDeformScale, PLANE_STRESS_FIELDS } from '../model/solve';
+import { computeAutoDeformScale, PLANE_STRESS_FIELDS, resolveDeformScale } from '../model/solve';
 import { formatNum, formatSI } from '../utils/format';
 import { cleanScale } from '../utils/units';
 import BeamDiagrams from './BeamDiagrams';
@@ -61,6 +61,15 @@ export default function ResultsPanel({
 
   const sFactor = tableStressUnit === 'MPa' ? 1e-6 : 1;
   const autoScale = useMemo(() => computeAutoDeformScale(activeSolution), [activeSolution]);
+  const effScale = activeSolution ? resolveDeformScale(autoScale, postView) : 0;
+  const isTrueActive = postView.showDeformed && postView.trueScale;
+  const isAutoActive =
+    postView.showDeformed &&
+    !postView.trueScale &&
+    Math.abs(postView.deformMultiplier - 1) < 1e-6;
+  const sliderVal = postView.trueScale
+    ? Math.min(3, Math.max(0, 1 / Math.max(autoScale, 1e-9)))
+    : postView.deformMultiplier;
 
   const kpis = useMemo(() => {
     if (!activeSolution) return null;
@@ -205,10 +214,10 @@ export default function ResultsPanel({
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-medium text-slate-300">Deformation Scale</span>
                 <span className="font-mono text-sky-300">
-                  {formatNum(autoScale * postView.deformMultiplier, 3)}×
+                  {formatNum(effScale, 3)}×
                 </span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <input
                   type="range"
                   aria-label="Sidebar deformation scale multiplier"
@@ -216,16 +225,42 @@ export default function ResultsPanel({
                   max={3}
                   step={0.05}
                   disabled={!postView.showDeformed}
-                  value={postView.deformMultiplier}
+                  value={sliderVal}
                   onChange={(e) =>
-                    onChangePostView({ deformMultiplier: Number(e.target.value) })
+                    onChangePostView({
+                      trueScale: false,
+                      deformMultiplier: Number(e.target.value),
+                    })
                   }
                   className="h-1.5 flex-1 accent-sky-500 disabled:opacity-40"
                 />
                 <button
                   type="button"
-                  onClick={() => onChangePostView({ deformMultiplier: 1 })}
-                  className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-slate-800"
+                  onClick={() => onChangePostView({ showDeformed: true, trueScale: true })}
+                  title="True Scale (1× physical displacement)"
+                  className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
+                    isTrueActive
+                      ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  1×
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangePostView({
+                      showDeformed: true,
+                      trueScale: false,
+                      deformMultiplier: 1,
+                    })
+                  }
+                  title="Auto Scale (ANSYS /DSCALE, AUTO — 5% of max span)"
+                  className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
+                    isAutoActive
+                      ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                  }`}
                 >
                   Auto
                 </button>

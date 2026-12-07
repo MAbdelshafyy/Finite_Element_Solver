@@ -122,6 +122,7 @@ export default function App() {
         ...pv,
         showDeformed: true,
         showContour: true,
+        trueScale: false,
         deformMultiplier: 1.0,
       }));
       setBackendOnline(true);
@@ -193,7 +194,12 @@ export default function App() {
       setSolution(null);
       setSolveError(null);
       setActiveBenchmarkId(null);
-      setPostView((pv) => ({ ...pv, deformMultiplier: 1.0, planeStressField: 'von_mises' }));
+      setPostView((pv) => ({
+        ...pv,
+        trueScale: false,
+        deformMultiplier: 1.0,
+        planeStressField: 'von_mises',
+      }));
       setTool('select');
       setFitTrigger((n) => n + 1);
       if (backendOnline) {

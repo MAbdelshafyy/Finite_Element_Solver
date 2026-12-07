@@ -7,7 +7,7 @@ import type {
   SolveRequest,
   SolveResponse,
 } from '../types/fea';
-import type { PlaneStressField } from '../types/ui';
+import type { PlaneStressField, PostViewOptions } from '../types/ui';
 import { buildMeshRequest, type Vec2 } from './geometry';
 import { DEFAULT_MATERIALS, getDefaultMaterial, MATERIAL_PALETTE } from './presets';
 
@@ -115,8 +115,8 @@ export function benchmarkToFeaModel(bm: BenchmarkResult): FeaModel {
 }
 
 /**
- * Compute an engineering auto-deformation scale factor so peak displacement spans ~12% of the
- * characteristic model dimension (rounded to 3 significant digits for a clean UI readout).
+ * Compute auto-deformation scale factor matching ANSYS's `/DSCALE, AUTO` convention:
+ * peak displacement spans 5% (`0.05`) of the largest bounding-box axis span `L_char`.
  */
 export function computeAutoDeformScale(solution: SolveResponse | null): number {
   if (!solution || solution.mesh.nodes.length === 0) return 1;
@@ -131,7 +131,7 @@ export function computeAutoDeformScale(solution: SolveResponse | null): number {
     minY = Math.min(minY, n.y);
     maxY = Math.max(maxY, n.y);
   }
-  const lChar = Math.max(Math.hypot(maxX - minX, maxY - minY), 1e-6);
+  const lChar = Math.max(maxX - minX, maxY - minY, 1e-6);
 
   let maxDisp = 0;
   for (const d of solution.displacements) {
@@ -151,8 +151,15 @@ export function computeAutoDeformScale(solution: SolveResponse | null): number {
   }
 
   if (maxDisp <= 1e-15) return 1;
-  const raw = (0.12 * lChar) / maxDisp;
+  const raw = (0.05 * lChar) / maxDisp;
   return Number(raw.toPrecision(3));
+}
+
+/** Resolve effective world deformation scale (`1` in True Scale, `autoScale * multiplier` otherwise). */
+export function resolveDeformScale(autoScale: number, postView: PostViewOptions): number {
+  if (!postView.showDeformed) return 0;
+  if (postView.trueScale) return 1;
+  return autoScale * postView.deformMultiplier;
 }
 
 /**

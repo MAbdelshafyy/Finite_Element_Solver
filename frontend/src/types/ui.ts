@@ -65,6 +65,8 @@ export interface PostViewOptions {
   showDeformed: boolean;
   showUndeformed: boolean;
   showContour: boolean;
+  /** True Scale (1×) override matching ANSYS /DSCALE,,1.0. */
+  trueScale: boolean;
   /** Multiplier applied to the auto-computed deformation scale (1.0 = auto-scaled). */
   deformMultiplier: number;
   planeStressField: PlaneStressField;
@@ -76,6 +78,7 @@ export const DEFAULT_POST_VIEW_OPTIONS: PostViewOptions = {
   showDeformed: true,
   showUndeformed: true,
   showContour: true,
+  trueScale: false,
   deformMultiplier: 1.0,
   planeStressField: 'von_mises',
   smooth2D: false,
