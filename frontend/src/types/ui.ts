@@ -58,3 +58,26 @@ export type Hover =
   | { kind: 'member'; id: number }
   | { kind: 'vertex'; index: number }
   | { kind: 'edge'; index: number };
+
+export type PlaneStressField = 'von_mises' | 'sigma_x' | 'sigma_y' | 'tau_xy' | 'u_mag';
+
+export interface PostViewOptions {
+  showDeformed: boolean;
+  showUndeformed: boolean;
+  showContour: boolean;
+  /** Multiplier applied to the auto-computed deformation scale (1.0 = auto-scaled). */
+  deformMultiplier: number;
+  planeStressField: PlaneStressField;
+  /** Optional area-averaged nodal contour for 2D CST (false = exact elemental CST). */
+  smooth2D: boolean;
+}
+
+export const DEFAULT_POST_VIEW_OPTIONS: PostViewOptions = {
+  showDeformed: true,
+  showUndeformed: true,
+  showContour: true,
+  deformMultiplier: 1.0,
+  planeStressField: 'von_mises',
+  smooth2D: false,
+};
+

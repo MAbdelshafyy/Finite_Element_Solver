@@ -1,5 +1,11 @@
-import type { AnalysisType, FeaModel, MeshData } from '../types/fea';
-import type { MeshStatus, TabKey, UnitSystem } from '../types/ui';
+import type {
+  AnalysisType,
+  BenchmarkResult,
+  FeaModel,
+  MeshData,
+  SolveResponse,
+} from '../types/fea';
+import type { MeshStatus, PostViewOptions, TabKey, UnitSystem } from '../types/ui';
 import GeometryPanel from './panels/GeometryPanel';
 import PropertiesPanel from './panels/PropertiesPanel';
 import LoadsPanel from './panels/LoadsPanel';
@@ -21,6 +27,18 @@ interface Props {
   meshing: boolean;
   meshError: string | null;
   onMesh: () => void;
+  solution: SolveResponse | null;
+  solving: boolean;
+  solveError: string | null;
+  onSolve: () => void;
+  postView: PostViewOptions;
+  onChangePostView: (patch: Partial<PostViewOptions>) => void;
+  benchmarks: BenchmarkResult[] | null;
+  benchmarksLoading: boolean;
+  benchmarksError: string | null;
+  activeBenchmarkId: string | null;
+  onRunBenchmarks: () => void;
+  onLoadBenchmark: (bm: BenchmarkResult) => void;
 }
 
 const STEPS: { key: TabKey; step: string; label: string }[] = [
@@ -103,6 +121,9 @@ export default function Sidebar(props: Props) {
             meshStatus={props.meshStatus}
             meshing={props.meshing}
             onMesh={props.onMesh}
+            solving={props.solving}
+            solveError={props.solveError}
+            onSolve={props.onSolve}
           />
         )}
         {activeTab === 'results' && (
@@ -110,9 +131,27 @@ export default function Sidebar(props: Props) {
             model={props.model}
             mesh={props.mesh}
             meshStatus={props.meshStatus}
+            units={props.units}
+            onChangeUnits={props.onChangeUnits}
+            solution={props.solution}
+            solving={props.solving}
+            solveError={props.solveError}
+            onSolve={props.onSolve}
+            postView={props.postView}
+            onChangePostView={props.onChangePostView}
           />
         )}
-        {activeTab === 'verify' && <VerifyPanel />}
+        {activeTab === 'verify' && (
+          <VerifyPanel
+            benchmarks={props.benchmarks}
+            loading={props.benchmarksLoading}
+            error={props.benchmarksError}
+            activeBenchmarkId={props.activeBenchmarkId}
+            onRunBenchmarks={props.onRunBenchmarks}
+            onLoadBenchmark={props.onLoadBenchmark}
+            onOpenResults={() => onSelectTab('results')}
+          />
+        )}
       </div>
     </aside>
   );

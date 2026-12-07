@@ -51,6 +51,9 @@ interface Props {
   meshStatus: MeshStatus;
   meshing: boolean;
   onMesh: () => void;
+  solving?: boolean;
+  solveError?: string | null;
+  onSolve?: () => void;
 }
 
 const FORCE_OPTIONS: readonly { value: ForceUnit; label: string }[] = [
@@ -105,6 +108,9 @@ export default function LoadsPanel({
   meshStatus,
   meshing,
   onMesh,
+  solving = false,
+  solveError = null,
+  onSolve,
 }: Props) {
   const type = model.analysisType;
   const is1D = usesMembers(type);
@@ -163,19 +169,32 @@ export default function LoadsPanel({
           <div className="space-y-2">
             <Callout tone="info">
               {meshStatus === 'stale'
-                ? 'Mesh is out of date with current geometry. Re-generate the mesh to inspect all nodes and elements before solving.'
+                ? 'Mesh is out of date with current geometry. Re-generate the mesh or click Solve to mesh and solve.'
                 : 'Generate the mesh to preview nodes, elements, supports, and load vectors together on the canvas.'}
             </Callout>
             <Btn
-              variant="primary"
+              variant="secondary"
               size="sm"
               className="w-full"
-              disabled={meshing || !canAddSupport}
+              disabled={meshing || solving || !canAddSupport}
               onClick={onMesh}
             >
               {meshing ? 'Generating mesh…' : 'Generate Mesh Preview'}
             </Btn>
           </div>
+        )}
+
+        {solveError && <Callout tone="error">{solveError}</Callout>}
+
+        {onSolve && (
+          <button
+            type="button"
+            disabled={solving || meshing || !canAddSupport}
+            onClick={onSolve}
+            className="w-full rounded border border-emerald-500 bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {solving ? 'Solving Finite Element System…' : 'Solve Model →'}
+          </button>
         )}
       </Section>
     </div>

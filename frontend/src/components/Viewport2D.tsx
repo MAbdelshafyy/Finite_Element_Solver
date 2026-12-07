@@ -5,11 +5,14 @@ import type {
   Keypoint,
   MeshData,
   PointLoad,
+  SolveResponse,
 } from '../types/fea';
 import type {
   Hover,
   LengthUnit,
   MeshStatus,
+  PlaneStressField,
+  PostViewOptions,
   ToolMode,
   UnitSystem,
   ViewOptions,
@@ -31,6 +34,13 @@ import {
   vertexOutward,
   type Vec2,
 } from '../model/geometry';
+import {
+  COLORBAR_CSS_GRADIENT,
+  computeAutoDeformScale,
+  extractContourSummary,
+  PLANE_STRESS_FIELDS,
+  sampleHermiteBeamElement,
+} from '../model/solve';
 import { formatNum, formatSI } from '../utils/format';
 import {
   cleanScale,
@@ -50,6 +60,9 @@ interface Props {
   meshStatus: MeshStatus;
   meshing: boolean;
   onMesh: () => void;
+  solution: SolveResponse | null;
+  postView: PostViewOptions;
+  onChangePostView: (patch: Partial<PostViewOptions>) => void;
   tool: ToolMode;
   onChangeTool: (t: ToolMode) => void;
   view: ViewOptions;
@@ -344,6 +357,9 @@ export default function Viewport2D({
   meshStatus,
   meshing,
   onMesh,
+  solution,
+  postView,
+  onChangePostView,
   tool,
   onChangeTool,
   view,
@@ -360,6 +376,48 @@ export default function Viewport2D({
   const [cursorWorld, setCursorWorld] = useState<Vec2 | null>(null);
   const [hover, setHover] = useState<Hover | null>(null);
   const [memberStartKp, setMemberStartKp] = useState<number | null>(null);
+
+  const activeSolution =
+    solution && solution.analysis_type === model.analysisType ? solution : null;
+
+  const autoScale = useMemo(
+    () => computeAutoDeformScale(activeSolution),
+    [activeSolution],
+  );
+
+  const effScale =
+    activeSolution && postView.showDeformed ? autoScale * postView.deformMultiplier : 0;
+
+  const contour = useMemo(
+    () => extractContourSummary(activeSolution, postView.planeStressField, postView.smooth2D),
+    [activeSolution, postView.planeStressField, postView.smooth2D],
+  );
+
+  const dispMap = useMemo(
+    () =>
+      activeSolution
+        ? new Map(activeSolution.displacements.map((d) => [d.node_id, d]))
+        : new Map(),
+    [activeSolution],
+  );
+
+  const nodeWorldPos = useCallback(
+    (nid: number, baseMesh: MeshData): Vec2 | null => {
+      const n = baseMesh.nodes[nid];
+      if (!n) return null;
+      if (!activeSolution || effScale === 0) return [n.x, n.y];
+      const d = dispMap.get(nid);
+      if (!d) return [n.x, n.y];
+      if (activeSolution.analysis_type === 'beam') {
+        return [n.x, n.y + effScale * d.uy];
+      }
+      if (activeSolution.analysis_type === 'bar') {
+        return [n.x + effScale * d.ux, n.y];
+      }
+      return [n.x + effScale * d.ux, n.y + effScale * d.uy];
+    },
+    [activeSolution, effScale, dispMap],
+  );
 
   const dragRef = useRef<{
     active: boolean;
@@ -457,6 +515,70 @@ export default function Viewport2D({
       const [wx, wy] = screenToWorld(sx, sy);
       const is1D = usesMembers(model.analysisType);
 
+      // Post-solve node & element inspection takes priority in Pan/Inspect mode
+      if (activeSolution && tool === 'select') {
+        const sMesh = activeSolution.mesh;
+        for (const n of sMesh.nodes) {
+          const p = nodeWorldPos(n.id, sMesh);
+          if (!p) continue;
+          const [nx, ny] = worldToScreen(p[0], p[1]);
+          if (Math.hypot(sx - nx, sy - ny) <= 8) return { kind: 'node', id: n.id };
+        }
+        if (is1D) {
+          for (const el of sMesh.elements) {
+            const n0 = sMesh.nodes[el.node_ids[0]];
+            const n1 = sMesh.nodes[el.node_ids[1]];
+            if (!n0 || !n1) continue;
+            if (activeSolution.analysis_type === 'beam' && effScale !== 0) {
+              const d0 = dispMap.get(n0.id);
+              const d1 = dispMap.get(n1.id);
+              const curve = sampleHermiteBeamElement(
+                n0.x,
+                n1.x,
+                n0.y,
+                d0?.uy ?? 0,
+                d0?.theta_z ?? 0,
+                d1?.uy ?? 0,
+                d1?.theta_z ?? 0,
+                effScale,
+                10,
+              );
+              for (let k = 0; k < curve.length - 1; k++) {
+                const [ax, ay] = worldToScreen(curve[k][0], curve[k][1]);
+                const [bx, by] = worldToScreen(curve[k + 1][0], curve[k + 1][1]);
+                if (distToSegment(sx, sy, ax, ay, bx, by) <= 7.5) {
+                  return { kind: 'element', id: el.id };
+                }
+              }
+            } else {
+              const p0 = nodeWorldPos(n0.id, sMesh);
+              const p1 = nodeWorldPos(n1.id, sMesh);
+              if (!p0 || !p1) continue;
+              const [ax, ay] = worldToScreen(p0[0], p0[1]);
+              const [bx, by] = worldToScreen(p1[0], p1[1]);
+              if (distToSegment(sx, sy, ax, ay, bx, by) <= 7.5) {
+                return { kind: 'element', id: el.id };
+              }
+            }
+          }
+        } else {
+          for (const el of sMesh.elements) {
+            const [i0, i1, i2] = el.node_ids;
+            const p0 = nodeWorldPos(i0, sMesh);
+            const p1 = nodeWorldPos(i1, sMesh);
+            const p2 = nodeWorldPos(i2, sMesh);
+            if (
+              p0 &&
+              p1 &&
+              p2 &&
+              pointInTriangle(wx, wy, p0[0], p0[1], p1[0], p1[1], p2[0], p2[1])
+            ) {
+              return { kind: 'element', id: el.id };
+            }
+          }
+        }
+      }
+
       // 1. Keypoints / Vertices (highest priority for clicking)
       if (is1D) {
         for (const k of model.keypoints) {
@@ -528,7 +650,18 @@ export default function Viewport2D({
       }
       return null;
     },
-    [model, mesh, view.showMesh, screenToWorld, worldToScreen],
+    [
+      model,
+      mesh,
+      view.showMesh,
+      activeSolution,
+      tool,
+      effScale,
+      dispMap,
+      nodeWorldPos,
+      screenToWorld,
+      worldToScreen,
+    ],
   );
 
   // Canvas Render Loop
@@ -648,253 +781,619 @@ export default function Viewport2D({
     // 2. 2D Polygon Domain & CST Mesh
     if (!is1D) {
       const verts = model.vertices;
-      if (verts.length >= 2) {
-        ctx.save();
-        ctx.beginPath();
-        verts.forEach((v, idx) => {
-          const [sx, sy] = worldToScreen(v.x, v.y);
-          if (idx === 0) ctx.moveTo(sx, sy);
-          else ctx.lineTo(sx, sy);
-        });
-        if (verts.length >= 3) {
-          ctx.closePath();
-          ctx.fillStyle = 'rgba(14, 165, 233, 0.08)';
-          ctx.fill();
+      if (activeSolution && activeSolution.analysis_type === 'plane_stress') {
+        const sMesh = activeSolution.mesh;
+
+        // 2a. Undeformed dashed reference outline (& faint CST mesh when deformed is shifted)
+        if (postView.showUndeformed) {
+          if (view.showMesh && postView.showDeformed && effScale > 0) {
+            ctx.save();
+            ctx.setLineDash([3, 4]);
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+            ctx.lineWidth = 0.8;
+            for (const el of sMesh.elements) {
+              const n0 = sMesh.nodes[el.node_ids[0]];
+              const n1 = sMesh.nodes[el.node_ids[1]];
+              const n2 = sMesh.nodes[el.node_ids[2]];
+              if (!n0 || !n1 || !n2) continue;
+              const [x0, y0] = worldToScreen(n0.x, n0.y);
+              const [x1, y1] = worldToScreen(n1.x, n1.y);
+              const [x2, y2] = worldToScreen(n2.x, n2.y);
+              ctx.beginPath();
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(x1, y1);
+              ctx.lineTo(x2, y2);
+              ctx.closePath();
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          if (verts.length >= 2) {
+            ctx.save();
+            ctx.setLineDash([6, 4]);
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.78)';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            verts.forEach((v, idx) => {
+              const [sx, sy] = worldToScreen(v.x, v.y);
+              if (idx === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            });
+            if (verts.length >= 3) ctx.closePath();
+            ctx.stroke();
+            ctx.restore();
+          }
         }
-        ctx.restore();
-      }
 
-      // CST Mesh Triangles
-      if (view.showMesh && mesh && mesh.analysis_type === 'plane_stress') {
-        ctx.save();
-        for (const el of mesh.elements) {
-          const n0 = mesh.nodes[el.node_ids[0]];
-          const n1 = mesh.nodes[el.node_ids[1]];
-          const n2 = mesh.nodes[el.node_ids[2]];
-          if (!n0 || !n1 || !n2) continue;
-          const [x0, y0] = worldToScreen(n0.x, n0.y);
-          const [x1, y1] = worldToScreen(n1.x, n1.y);
-          const [x2, y2] = worldToScreen(n2.x, n2.y);
+        // 2b. Deformed (or unshifted contour) CST elements
+        if (postView.showDeformed || postView.showContour) {
+          ctx.save();
+          let hoveredTri: [Vec2, Vec2, Vec2] | null = null;
 
-          const isHovered = hover?.kind === 'element' && hover.id === el.id;
-          ctx.beginPath();
-          ctx.moveTo(x0, y0);
-          ctx.lineTo(x1, y1);
-          ctx.lineTo(x2, y2);
-          ctx.closePath();
+          for (const el of sMesh.elements) {
+            const p0 = nodeWorldPos(el.node_ids[0], sMesh);
+            const p1 = nodeWorldPos(el.node_ids[1], sMesh);
+            const p2 = nodeWorldPos(el.node_ids[2], sMesh);
+            if (!p0 || !p1 || !p2) continue;
+            const [x0, y0] = worldToScreen(p0[0], p0[1]);
+            const [x1, y1] = worldToScreen(p1[0], p1[1]);
+            const [x2, y2] = worldToScreen(p2[0], p2[1]);
 
-          if (isHovered) {
-            ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
+            const val = contour?.elementValues.get(el.id) ?? 0;
+            const fillCol =
+              postView.showContour && contour
+                ? contour.colorOf(val)
+                : 'rgba(56, 189, 248, 0.22)';
+
+            ctx.beginPath();
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.closePath();
+
+            ctx.fillStyle = fillCol;
             ctx.fill();
-            ctx.strokeStyle = '#7dd3fc';
-            ctx.lineWidth = 1.8;
-          } else {
-            ctx.strokeStyle =
-              meshStatus === 'stale'
-                ? 'rgba(251, 191, 36, 0.32)'
-                : 'rgba(56, 189, 248, 0.36)';
-            ctx.lineWidth = 1;
+
+            if (view.showMesh) {
+              ctx.strokeStyle = postView.showContour
+                ? 'rgba(15, 23, 42, 0.42)'
+                : 'rgba(56, 189, 248, 0.5)';
+              ctx.lineWidth = 0.85;
+            } else {
+              // Stroke with fill color to eliminate subpixel anti-aliasing seams
+              ctx.strokeStyle = fillCol;
+              ctx.lineWidth = 0.75;
+            }
+            ctx.stroke();
+
+            if (hover?.kind === 'element' && hover.id === el.id) {
+              hoveredTri = [
+                [x0, y0],
+                [x1, y1],
+                [x2, y2],
+              ];
+            }
+
+            if (view.showElementIds) {
+              const cx = (x0 + x1 + x2) / 3;
+              const cy = (y0 + y1 + y2) / 3;
+              ctx.fillStyle = '#f8fafc';
+              ctx.font = '600 9.5px ui-monospace, monospace';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(`e${el.id}`, cx, cy);
+            }
+          }
+
+          // Crisp deformed outer boundary silhouette
+          ctx.strokeStyle = '#e2e8f0';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          for (const segs of Object.values(sMesh.edge_to_segments)) {
+            for (const [na, nb] of segs) {
+              const pa = nodeWorldPos(na, sMesh);
+              const pb = nodeWorldPos(nb, sMesh);
+              if (!pa || !pb) continue;
+              const [ax, ay] = worldToScreen(pa[0], pa[1]);
+              const [bx, by] = worldToScreen(pb[0], pb[1]);
+              ctx.moveTo(ax, ay);
+              ctx.lineTo(bx, by);
+            }
           }
           ctx.stroke();
 
-          if (view.showElementIds) {
-            const cx = (x0 + x1 + x2) / 3;
-            const cy = (y0 + y1 + y2) / 3;
-            ctx.fillStyle = '#93c5fd';
-            ctx.font = '9.5px ui-monospace, monospace';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(`e${el.id}`, cx, cy);
+          if (hoveredTri) {
+            ctx.beginPath();
+            ctx.moveTo(hoveredTri[0][0], hoveredTri[0][1]);
+            ctx.lineTo(hoveredTri[1][0], hoveredTri[1][1]);
+            ctx.lineTo(hoveredTri[2][0], hoveredTri[2][1]);
+            ctx.closePath();
+            ctx.strokeStyle = '#fde047';
+            ctx.lineWidth = 2.2;
+            ctx.stroke();
           }
+
+          // Deformed mesh nodes
+          for (const n of sMesh.nodes) {
+            const isHov = hover?.kind === 'node' && hover.id === n.id;
+            if (!view.showMesh && !view.showNodeIds && !isHov) continue;
+            const p = nodeWorldPos(n.id, sMesh);
+            if (!p) continue;
+            const [nx, ny] = worldToScreen(p[0], p[1]);
+            ctx.beginPath();
+            ctx.arc(nx, ny, isHov ? 5 : 2.1, 0, Math.PI * 2);
+            ctx.fillStyle = isHov ? '#fde047' : '#f8fafc';
+            ctx.fill();
+            if (view.showNodeIds) {
+              ctx.fillStyle = '#f8fafc';
+              ctx.font = '9.5px ui-monospace, monospace';
+              ctx.textAlign = 'left';
+              ctx.textBaseline = 'bottom';
+              ctx.fillText(String(n.id), nx + 4, ny - 2);
+            }
+          }
+          ctx.restore();
         }
 
-        // Mesh nodes
-        for (const n of mesh.nodes) {
-          const [nx, ny] = worldToScreen(n.x, n.y);
-          const isHov = hover?.kind === 'node' && hover.id === n.id;
+        // Geometry edge/vertex labels when toggled on
+        if (view.showGeomLabels && verts.length >= 2) {
+          for (let i = 0; i < verts.length; i++) {
+            if (verts.length === 2 && i === 1) break;
+            const a = verts[i];
+            const b = verts[(i + 1) % verts.length];
+            const [ax, ay] = worldToScreen(a.x, a.y);
+            const [bx, by] = worldToScreen(b.x, b.y);
+            const [nx, ny] = edgeOutwardNormal(verts, i);
+            drawPill(
+              ctx,
+              `E${i}`,
+              0.5 * (ax + bx) + nx * 14,
+              0.5 * (ay + by) - ny * 14,
+              '#fdba74',
+              'rgba(15, 23, 42, 0.85)',
+            );
+          }
+          verts.forEach((v, idx) => {
+            const [vx, vy] = worldToScreen(v.x, v.y);
+            const [ox, oy] = vertexOutward(verts, idx);
+            drawPill(ctx, `V${v.id}`, vx + ox * 16, vy - oy * 16, '#e0f2fe');
+          });
+        }
+      } else {
+        if (verts.length >= 2) {
+          ctx.save();
           ctx.beginPath();
-          ctx.arc(nx, ny, isHov ? 5 : 2.3, 0, Math.PI * 2);
-          ctx.fillStyle = isHov ? '#fde047' : '#7dd3fc';
+          verts.forEach((v, idx) => {
+            const [sx, sy] = worldToScreen(v.x, v.y);
+            if (idx === 0) ctx.moveTo(sx, sy);
+            else ctx.lineTo(sx, sy);
+          });
+          if (verts.length >= 3) {
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(14, 165, 233, 0.08)';
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        // CST Mesh Triangles
+        if (view.showMesh && mesh && mesh.analysis_type === 'plane_stress') {
+          ctx.save();
+          for (const el of mesh.elements) {
+            const n0 = mesh.nodes[el.node_ids[0]];
+            const n1 = mesh.nodes[el.node_ids[1]];
+            const n2 = mesh.nodes[el.node_ids[2]];
+            if (!n0 || !n1 || !n2) continue;
+            const [x0, y0] = worldToScreen(n0.x, n0.y);
+            const [x1, y1] = worldToScreen(n1.x, n1.y);
+            const [x2, y2] = worldToScreen(n2.x, n2.y);
+
+            const isHovered = hover?.kind === 'element' && hover.id === el.id;
+            ctx.beginPath();
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.closePath();
+
+            if (isHovered) {
+              ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
+              ctx.fill();
+              ctx.strokeStyle = '#7dd3fc';
+              ctx.lineWidth = 1.8;
+            } else {
+              ctx.strokeStyle =
+                meshStatus === 'stale'
+                  ? 'rgba(251, 191, 36, 0.32)'
+                  : 'rgba(56, 189, 248, 0.36)';
+              ctx.lineWidth = 1;
+            }
+            ctx.stroke();
+
+            if (view.showElementIds) {
+              const cx = (x0 + x1 + x2) / 3;
+              const cy = (y0 + y1 + y2) / 3;
+              ctx.fillStyle = '#93c5fd';
+              ctx.font = '9.5px ui-monospace, monospace';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(`e${el.id}`, cx, cy);
+            }
+          }
+
+          // Mesh nodes
+          for (const n of mesh.nodes) {
+            const [nx, ny] = worldToScreen(n.x, n.y);
+            const isHov = hover?.kind === 'node' && hover.id === n.id;
+            ctx.beginPath();
+            ctx.arc(nx, ny, isHov ? 5 : 2.3, 0, Math.PI * 2);
+            ctx.fillStyle = isHov ? '#fde047' : '#7dd3fc';
+            ctx.fill();
+            if (view.showNodeIds) {
+              ctx.fillStyle = '#cbd5e1';
+              ctx.font = '9.5px ui-monospace, monospace';
+              ctx.textAlign = 'left';
+              ctx.textBaseline = 'bottom';
+              ctx.fillText(String(n.id), nx + 4, ny - 2);
+            }
+          }
+          ctx.restore();
+        }
+
+        // Polygon Boundary Edges & Vertices
+        const activePlateColor = getDefaultMaterial(model).color ?? '#38bdf8';
+        if (verts.length >= 2) {
+          for (let i = 0; i < verts.length; i++) {
+            if (verts.length === 2 && i === 1) break;
+            const a = verts[i];
+            const b = verts[(i + 1) % verts.length];
+            const [ax, ay] = worldToScreen(a.x, a.y);
+            const [bx, by] = worldToScreen(b.x, b.y);
+            const isHov = hover?.kind === 'edge' && hover.index === i;
+
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(bx, by);
+            ctx.strokeStyle = isHov ? '#fbbf24' : activePlateColor;
+            ctx.lineWidth = isHov ? 3.2 : 2.2;
+            ctx.stroke();
+
+            if (view.showGeomLabels) {
+              const [nx, ny] = edgeOutwardNormal(verts, i);
+              const mx = 0.5 * (ax + bx) + nx * 14;
+              const my = 0.5 * (ay + by) - ny * 14;
+              drawPill(ctx, `E${i}`, mx, my, '#fdba74', 'rgba(15, 23, 42, 0.85)');
+            }
+          }
+        }
+        verts.forEach((v, idx) => {
+          const [vx, vy] = worldToScreen(v.x, v.y);
+          const isHov = hover?.kind === 'vertex' && hover.index === idx;
+          ctx.beginPath();
+          ctx.arc(vx, vy, isHov ? 6.5 : 4.8, 0, Math.PI * 2);
+          ctx.fillStyle = isHov ? '#fde047' : '#0ea5e9';
           ctx.fill();
-          if (view.showNodeIds) {
-            ctx.fillStyle = '#cbd5e1';
-            ctx.font = '9.5px ui-monospace, monospace';
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'bottom';
-            ctx.fillText(String(n.id), nx + 4, ny - 2);
-          }
-        }
-        ctx.restore();
-      }
-
-      // Polygon Boundary Edges & Vertices
-      const activePlateColor = getDefaultMaterial(model).color ?? '#38bdf8';
-      if (verts.length >= 2) {
-        for (let i = 0; i < verts.length; i++) {
-          if (verts.length === 2 && i === 1) break;
-          const a = verts[i];
-          const b = verts[(i + 1) % verts.length];
-          const [ax, ay] = worldToScreen(a.x, a.y);
-          const [bx, by] = worldToScreen(b.x, b.y);
-          const isHov = hover?.kind === 'edge' && hover.index === i;
-
-          ctx.beginPath();
-          ctx.moveTo(ax, ay);
-          ctx.lineTo(bx, by);
-          ctx.strokeStyle = isHov ? '#fbbf24' : activePlateColor;
-          ctx.lineWidth = isHov ? 3.2 : 2.2;
+          ctx.strokeStyle = '#e0f2fe';
+          ctx.lineWidth = 1.5;
           ctx.stroke();
 
           if (view.showGeomLabels) {
-            const [nx, ny] = edgeOutwardNormal(verts, i);
-            const mx = 0.5 * (ax + bx) + nx * 14;
-            const my = 0.5 * (ay + by) - ny * 14;
-            drawPill(ctx, `E${i}`, mx, my, '#fdba74', 'rgba(15, 23, 42, 0.85)');
+            const [ox, oy] = vertexOutward(verts, idx);
+            drawPill(ctx, `V${v.id}`, vx + ox * 16, vy - oy * 16, '#e0f2fe');
           }
-        }
+        });
       }
-      verts.forEach((v, idx) => {
-        const [vx, vy] = worldToScreen(v.x, v.y);
-        const isHov = hover?.kind === 'vertex' && hover.index === idx;
-        ctx.beginPath();
-        ctx.arc(vx, vy, isHov ? 6.5 : 4.8, 0, Math.PI * 2);
-        ctx.fillStyle = isHov ? '#fde047' : '#0ea5e9';
-        ctx.fill();
-        ctx.strokeStyle = '#e0f2fe';
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-
-        if (view.showGeomLabels) {
-          const [ox, oy] = vertexOutward(verts, idx);
-          drawPill(ctx, `V${v.id}`, vx + ox * 16, vy - oy * 16, '#e0f2fe');
-        }
-      });
     }
 
     // 3. 1D Members, Subdivided Mesh Elements & Keypoints
     if (is1D) {
-      // Base structural members (colored by assigned material)
-      for (const m of model.members) {
-        const a = kpMap.get(m.start_kp);
-        const b = kpMap.get(m.end_kp);
-        if (!a || !b) continue;
-        const [ax, ay] = worldToScreen(a.x, a.y);
-        const [bx, by] = worldToScreen(b.x, b.y);
-        const isHov = hover?.kind === 'member' && hover.id === m.id;
-        const matColor = getMemberMaterial(model, m).color ?? '#38bdf8';
+      if (activeSolution && activeSolution.analysis_type !== 'plane_stress') {
+        const sMesh = activeSolution.mesh;
+        const barOffsetRef =
+          type === 'bar' && postView.showUndeformed && postView.showDeformed && effScale > 0
+            ? 24
+            : 0;
 
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(ax, ay);
-        ctx.lineTo(bx, by);
-        ctx.strokeStyle = isHov ? '#fde047' : matColor;
-        ctx.lineWidth = isHov ? 5.2 : type === 'beam' ? 4.4 : 3.4;
-        ctx.lineCap = 'round';
-        ctx.stroke();
-        ctx.restore();
-
-        if (view.showGeomLabels) {
-          const dx = bx - ax;
-          const dy = by - ay;
-          const L = Math.hypot(dx, dy) || 1;
-          const nx = -dy / L;
-          const ny = dx / L;
-          drawPill(
-            ctx,
-            `M${m.id}`,
-            0.5 * (ax + bx) + nx * 15,
-            0.5 * (ay + by) + ny * 15,
-            '#93c5fd',
-          );
-        }
-      }
-
-      // Rubber-band preview when adding a member
-      if (tool === 'add_member' && memberStartKp != null && cursorWorld) {
-        const startKp = kpMap.get(memberStartKp);
-        if (startKp) {
-          const [ax, ay] = worldToScreen(startKp.x, startKp.y);
-          const [bx, by] = worldToScreen(cursorWorld[0], cursorWorld[1]);
+        // 3a. Undeformed dashed reference shape
+        if (postView.showUndeformed) {
           ctx.save();
           ctx.setLineDash([6, 4]);
-          ctx.strokeStyle = '#38bdf8';
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.72)';
           ctx.lineWidth = 2;
+          for (const el of sMesh.elements) {
+            const n0 = sMesh.nodes[el.node_ids[0]];
+            const n1 = sMesh.nodes[el.node_ids[1]];
+            if (!n0 || !n1) continue;
+            const [x0, y0] = worldToScreen(n0.x, n0.y);
+            const [x1, y1] = worldToScreen(n1.x, n1.y);
+            ctx.beginPath();
+            ctx.moveTo(x0, y0 + barOffsetRef);
+            ctx.lineTo(x1, y1 + barOffsetRef);
+            ctx.stroke();
+          }
+          ctx.setLineDash([]);
+          for (const n of sMesh.nodes) {
+            const [nx, ny] = worldToScreen(n.x, n.y);
+            if (barOffsetRef > 0) {
+              const pDef = nodeWorldPos(n.id, sMesh);
+              if (pDef) {
+                const [dxScr, dyScr] = worldToScreen(pDef[0], pDef[1]);
+                ctx.save();
+                ctx.setLineDash([2, 3]);
+                ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(nx, ny + barOffsetRef);
+                ctx.lineTo(dxScr, dyScr);
+                ctx.stroke();
+                ctx.restore();
+              }
+            }
+            ctx.beginPath();
+            ctx.arc(nx, ny + barOffsetRef, 2.5, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(148, 163, 184, 0.8)';
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        // 3b. Deformed (or unshifted contour) 1D elements — Hermite cubic for beams!
+        if (postView.showDeformed || postView.showContour) {
+          for (const el of sMesh.elements) {
+            const n0 = sMesh.nodes[el.node_ids[0]];
+            const n1 = sMesh.nodes[el.node_ids[1]];
+            if (!n0 || !n1) continue;
+            const isHov = hover?.kind === 'element' && hover.id === el.id;
+
+            const mem =
+              el.member_id != null
+                ? model.members.find((mm) => mm.id === el.member_id)
+                : undefined;
+            const fallbackCol = mem
+              ? (getMemberMaterial(model, mem).color ?? '#38bdf8')
+              : '#38bdf8';
+            const val = contour?.elementValues.get(el.id) ?? 0;
+            const elemCol =
+              postView.showContour && contour ? contour.colorOf(val) : fallbackCol;
+
+            let midScreen: Vec2;
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+
+            if (type === 'beam') {
+              const d0 = dispMap.get(n0.id);
+              const d1 = dispMap.get(n1.id);
+              const curve = sampleHermiteBeamElement(
+                n0.x,
+                n1.x,
+                n0.y,
+                d0?.uy ?? 0,
+                d0?.theta_z ?? 0,
+                d1?.uy ?? 0,
+                d1?.theta_z ?? 0,
+                effScale,
+                28,
+              );
+              if (isHov) {
+                ctx.beginPath();
+                curve.forEach(([wx, wy], idx) => {
+                  const [sx, sy] = worldToScreen(wx, wy);
+                  if (idx === 0) ctx.moveTo(sx, sy);
+                  else ctx.lineTo(sx, sy);
+                });
+                ctx.strokeStyle = '#fde047';
+                ctx.lineWidth = 7.5;
+                ctx.stroke();
+              }
+              ctx.beginPath();
+              curve.forEach(([wx, wy], idx) => {
+                const [sx, sy] = worldToScreen(wx, wy);
+                if (idx === 0) ctx.moveTo(sx, sy);
+                else ctx.lineTo(sx, sy);
+              });
+              ctx.strokeStyle = elemCol;
+              ctx.lineWidth = 4.6;
+              ctx.stroke();
+
+              const midPt = curve[Math.floor(curve.length / 2)];
+              midScreen = worldToScreen(midPt[0], midPt[1]);
+            } else {
+              const p0 = nodeWorldPos(n0.id, sMesh);
+              const p1 = nodeWorldPos(n1.id, sMesh);
+              if (!p0 || !p1) {
+                ctx.restore();
+                continue;
+              }
+              const [x0, y0] = worldToScreen(p0[0], p0[1]);
+              const [x1, y1] = worldToScreen(p1[0], p1[1]);
+
+              if (isHov) {
+                ctx.beginPath();
+                ctx.moveTo(x0, y0);
+                ctx.lineTo(x1, y1);
+                ctx.strokeStyle = '#fde047';
+                ctx.lineWidth = 7.2;
+                ctx.stroke();
+              }
+              ctx.beginPath();
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(x1, y1);
+              ctx.strokeStyle = elemCol;
+              ctx.lineWidth = 4.2;
+              ctx.stroke();
+
+              midScreen = [0.5 * (x0 + x1), 0.5 * (y0 + y1)];
+            }
+            ctx.restore();
+
+            if (view.showElementIds) {
+              drawPill(
+                ctx,
+                `e${el.id}`,
+                midScreen[0],
+                midScreen[1] - 14,
+                '#67e8f9',
+                'rgba(8, 47, 73, 0.88)',
+              );
+            }
+          }
+
+          // Deformed mesh nodes
+          for (const n of sMesh.nodes) {
+            const p = nodeWorldPos(n.id, sMesh);
+            if (!p) continue;
+            const [nx, ny] = worldToScreen(p[0], p[1]);
+            const isHov = hover?.kind === 'node' && hover.id === n.id;
+            ctx.beginPath();
+            ctx.arc(nx, ny, isHov ? 5.6 : 3.6, 0, Math.PI * 2);
+            ctx.fillStyle = isHov ? '#fde047' : '#0f172a';
+            ctx.fill();
+            ctx.strokeStyle = '#f8fafc';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+
+            if (view.showNodeIds) {
+              ctx.fillStyle = '#e2e8f0';
+              ctx.font = '10px ui-monospace, monospace';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'bottom';
+              ctx.fillText(`N${n.id}`, nx, ny - 6);
+            }
+          }
+        }
+
+        // Keypoint labels on undeformed anchors when Geom IDs toggled on
+        if (view.showGeomLabels) {
+          for (const k of model.keypoints) {
+            const [kx, ky] = worldToScreen(k.x, k.y);
+            drawPill(ctx, `K${k.id}`, kx, ky - 16, '#e2e8f0');
+          }
+        }
+      } else {
+        // Base structural members (colored by assigned material)
+        for (const m of model.members) {
+          const a = kpMap.get(m.start_kp);
+          const b = kpMap.get(m.end_kp);
+          if (!a || !b) continue;
+          const [ax, ay] = worldToScreen(a.x, a.y);
+          const [bx, by] = worldToScreen(b.x, b.y);
+          const isHov = hover?.kind === 'member' && hover.id === m.id;
+          const matColor = getMemberMaterial(model, m).color ?? '#38bdf8';
+
+          ctx.save();
           ctx.beginPath();
           ctx.moveTo(ax, ay);
           ctx.lineTo(bx, by);
+          ctx.strokeStyle = isHov ? '#fde047' : matColor;
+          ctx.lineWidth = isHov ? 5.2 : type === 'beam' ? 4.4 : 3.4;
+          ctx.lineCap = 'round';
           ctx.stroke();
           ctx.restore();
-        }
-      }
 
-      // Subdivided 1D Mesh overlay
-      if (view.showMesh && mesh && mesh.analysis_type !== 'plane_stress') {
-        for (const el of mesh.elements) {
-          const n0 = mesh.nodes[el.node_ids[0]];
-          const n1 = mesh.nodes[el.node_ids[1]];
-          if (!n0 || !n1) continue;
-          const [x0, y0] = worldToScreen(n0.x, n0.y);
-          const [x1, y1] = worldToScreen(n1.x, n1.y);
-          const isHov = hover?.kind === 'element' && hover.id === el.id;
-
-          if (isHov) {
-            ctx.beginPath();
-            ctx.moveTo(x0, y0);
-            ctx.lineTo(x1, y1);
-            ctx.strokeStyle = '#fde047';
-            ctx.lineWidth = 6;
-            ctx.stroke();
-          }
-
-          if (view.showElementIds) {
+          if (view.showGeomLabels) {
+            const dx = bx - ax;
+            const dy = by - ay;
+            const L = Math.hypot(dx, dy) || 1;
+            const nx = -dy / L;
+            const ny = dx / L;
             drawPill(
               ctx,
-              `e${el.id}`,
-              0.5 * (x0 + x1),
-              0.5 * (y0 + y1) - 13,
-              '#67e8f9',
-              'rgba(8, 47, 73, 0.88)',
+              `M${m.id}`,
+              0.5 * (ax + bx) + nx * 15,
+              0.5 * (ay + by) + ny * 15,
+              '#93c5fd',
             );
           }
         }
 
-        // Subdivision mesh nodes (distinct ticks/circles)
-        for (const n of mesh.nodes) {
-          const [nx, ny] = worldToScreen(n.x, n.y);
-          const isHov = hover?.kind === 'node' && hover.id === n.id;
+        // Rubber-band preview when adding a member
+        if (tool === 'add_member' && memberStartKp != null && cursorWorld) {
+          const startKp = kpMap.get(memberStartKp);
+          if (startKp) {
+            const [ax, ay] = worldToScreen(startKp.x, startKp.y);
+            const [bx, by] = worldToScreen(cursorWorld[0], cursorWorld[1]);
+            ctx.save();
+            ctx.setLineDash([6, 4]);
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(bx, by);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        // Subdivided 1D Mesh overlay
+        if (view.showMesh && mesh && mesh.analysis_type !== 'plane_stress') {
+          for (const el of mesh.elements) {
+            const n0 = mesh.nodes[el.node_ids[0]];
+            const n1 = mesh.nodes[el.node_ids[1]];
+            if (!n0 || !n1) continue;
+            const [x0, y0] = worldToScreen(n0.x, n0.y);
+            const [x1, y1] = worldToScreen(n1.x, n1.y);
+            const isHov = hover?.kind === 'element' && hover.id === el.id;
+
+            if (isHov) {
+              ctx.beginPath();
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(x1, y1);
+              ctx.strokeStyle = '#fde047';
+              ctx.lineWidth = 6;
+              ctx.stroke();
+            }
+
+            if (view.showElementIds) {
+              drawPill(
+                ctx,
+                `e${el.id}`,
+                0.5 * (x0 + x1),
+                0.5 * (y0 + y1) - 13,
+                '#67e8f9',
+                'rgba(8, 47, 73, 0.88)',
+              );
+            }
+          }
+
+          // Subdivision mesh nodes (distinct ticks/circles)
+          for (const n of mesh.nodes) {
+            const [nx, ny] = worldToScreen(n.x, n.y);
+            const isHov = hover?.kind === 'node' && hover.id === n.id;
+            ctx.beginPath();
+            ctx.arc(nx, ny, isHov ? 5.5 : 3.4, 0, Math.PI * 2);
+            ctx.fillStyle = isHov ? '#fde047' : '#0f172a';
+            ctx.fill();
+            ctx.strokeStyle = '#22d3ee';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+
+            if (view.showNodeIds) {
+              ctx.fillStyle = '#a5f3fc';
+              ctx.font = '10px ui-monospace, monospace';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'bottom';
+              ctx.fillText(`N${n.id}`, nx, ny - 6);
+            }
+          }
+        }
+
+        // Keypoints
+        for (const k of model.keypoints) {
+          const [kx, ky] = worldToScreen(k.x, k.y);
+          const isHov = hover?.kind === 'keypoint' && hover.id === k.id;
+          const isStart = memberStartKp === k.id;
           ctx.beginPath();
-          ctx.arc(nx, ny, isHov ? 5.5 : 3.4, 0, Math.PI * 2);
-          ctx.fillStyle = isHov ? '#fde047' : '#0f172a';
+          ctx.arc(kx, ky, isHov || isStart ? 6.8 : 5, 0, Math.PI * 2);
+          ctx.fillStyle = isStart ? '#22d3ee' : isHov ? '#fde047' : '#0284c7';
           ctx.fill();
-          ctx.strokeStyle = '#22d3ee';
+          ctx.strokeStyle = '#f8fafc';
           ctx.lineWidth = 1.6;
           ctx.stroke();
 
-          if (view.showNodeIds) {
-            ctx.fillStyle = '#a5f3fc';
-            ctx.font = '10px ui-monospace, monospace';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'bottom';
-            ctx.fillText(`N${n.id}`, nx, ny - 6);
+          if (view.showGeomLabels) {
+            drawPill(ctx, `K${k.id}`, kx, ky - 16, '#e2e8f0');
           }
-        }
-      }
-
-      // Keypoints
-      for (const k of model.keypoints) {
-        const [kx, ky] = worldToScreen(k.x, k.y);
-        const isHov = hover?.kind === 'keypoint' && hover.id === k.id;
-        const isStart = memberStartKp === k.id;
-        ctx.beginPath();
-        ctx.arc(kx, ky, isHov || isStart ? 6.8 : 5, 0, Math.PI * 2);
-        ctx.fillStyle = isStart ? '#22d3ee' : isHov ? '#fde047' : '#0284c7';
-        ctx.fill();
-        ctx.strokeStyle = '#f8fafc';
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-
-        if (view.showGeomLabels) {
-          drawPill(ctx, `K${k.id}`, kx, ky - 16, '#e2e8f0');
         }
       }
     }
@@ -1210,11 +1709,17 @@ export default function Viewport2D({
     size,
     cam,
     view,
+    postView,
     units,
     majorStep,
     model,
     mesh,
     meshStatus,
+    activeSolution,
+    effScale,
+    contour,
+    dispMap,
+    nodeWorldPos,
     hover,
     tool,
     memberStartKp,
@@ -1344,8 +1849,8 @@ export default function Viewport2D({
   };
 
   const hoverDescription = useMemo(
-    () => describeHover(hover, model, mesh, units.length),
-    [hover, model, mesh, units.length],
+    () => describeHover(hover, model, activeSolution?.mesh ?? mesh, activeSolution, units),
+    [hover, model, activeSolution, mesh, units],
   );
   const is1D = usesMembers(model.analysisType);
 
@@ -1371,142 +1876,250 @@ export default function Viewport2D({
         }`}
       />
 
-      {/* Top-left tool & layer bar */}
-      <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1.5 backdrop-blur">
-        <ToolChip
-          active={tool === 'select'}
-          onClick={() => onChangeTool('select')}
-          title="Pan & Inspect (V)"
-        >
-          Pan / Inspect
-        </ToolChip>
-        <ToolChip
-          active={tool === 'add_point'}
-          onClick={() => onChangeTool('add_point')}
-          title="Click canvas to add keypoint or polygon vertex (P)"
-        >
-          + {is1D ? 'Keypoint' : 'Vertex'}
-        </ToolChip>
-        {is1D && (
+      {/* Top-left stack: drawing/layer bar + post-processing controls + material swatches */}
+      <div className="pointer-events-none absolute top-3 left-3 right-44 flex flex-col items-start gap-1.5">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1.5 backdrop-blur">
           <ToolChip
-            active={tool === 'add_member'}
-            onClick={() => onChangeTool('add_member')}
-            title="Click two keypoints to connect with a member (M)"
+            active={tool === 'select'}
+            onClick={() => onChangeTool('select')}
+            title="Pan & Inspect (V)"
           >
-            + Member
+            Pan / Inspect
           </ToolChip>
-        )}
-
-        <span className="mx-1 h-4 w-px bg-slate-700" />
-
-        <ToggleChip active={view.showGrid} onClick={() => onChangeView({ showGrid: !view.showGrid })}>
-          Grid
-        </ToggleChip>
-        <SegmentedToggle
-          ariaLabel="Grid length unit (synced with Geometry)"
-          options={GRID_UNIT_OPTIONS}
-          value={units.length}
-          onChange={(length) => onChangeUnits({ length })}
-        />
-        <ToggleChip active={view.snap} onClick={() => onChangeView({ snap: !view.snap })}>
-          Snap
-        </ToggleChip>
-        <ToggleChip active={view.showMesh} onClick={() => onChangeView({ showMesh: !view.showMesh })}>
-          Mesh
-        </ToggleChip>
-        <ToggleChip
-          active={view.showGeomLabels}
-          onClick={() => onChangeView({ showGeomLabels: !view.showGeomLabels })}
-        >
-          Geom IDs
-        </ToggleChip>
-        <ToggleChip
-          active={view.showNodeIds}
-          onClick={() => onChangeView({ showNodeIds: !view.showNodeIds })}
-        >
-          Node IDs
-        </ToggleChip>
-        <ToggleChip
-          active={view.showElementIds}
-          onClick={() => onChangeView({ showElementIds: !view.showElementIds })}
-        >
-          Elem IDs
-        </ToggleChip>
-        <ToggleChip
-          active={view.showSupports}
-          onClick={() => onChangeView({ showSupports: !view.showSupports })}
-        >
-          Supports
-        </ToggleChip>
-        <ToggleChip
-          active={view.showLoads}
-          onClick={() => onChangeView({ showLoads: !view.showLoads })}
-        >
-          Loads
-        </ToggleChip>
-      </div>
-
-      {/* Top-right view zoom & quick mesh button */}
-      <div className="absolute top-3 right-3 flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1.5 backdrop-blur">
-        <button
-          type="button"
-          onClick={() => setCam((c) => ({ ...c, scale: Math.min(8000, c.scale * 1.25) }))}
-          title="Zoom in"
-          className="rounded px-2 py-0.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
-        >
-          +
-        </button>
-        <button
-          type="button"
-          onClick={() => setCam((c) => ({ ...c, scale: Math.max(8, c.scale / 1.25) }))}
-          title="Zoom out"
-          className="rounded px-2 py-0.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
-        >
-          −
-        </button>
-        <button
-          type="button"
-          onClick={fitView}
-          title="Fit model to viewport (F)"
-          className="rounded px-2 py-0.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
-        >
-          Fit View
-        </button>
-        {meshStatus !== 'fresh' && (
-          <>
-            <span className="mx-0.5 h-4 w-px bg-slate-700" />
-            <button
-              type="button"
-              disabled={meshing}
-              onClick={onMesh}
-              className="rounded bg-sky-600 px-2.5 py-0.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+          <ToolChip
+            active={tool === 'add_point'}
+            onClick={() => onChangeTool('add_point')}
+            title="Click canvas to add keypoint or polygon vertex (P)"
+          >
+            + {is1D ? 'Keypoint' : 'Vertex'}
+          </ToolChip>
+          {is1D && (
+            <ToolChip
+              active={tool === 'add_member'}
+              onClick={() => onChangeTool('add_member')}
+              title="Click two keypoints to connect with a member (M)"
             >
-              {meshing ? 'Meshing…' : 'Mesh'}
-            </button>
-          </>
+              + Member
+            </ToolChip>
+          )}
+
+          <span className="mx-1 h-4 w-px bg-slate-700" />
+
+          <ToggleChip active={view.showGrid} onClick={() => onChangeView({ showGrid: !view.showGrid })}>
+            Grid
+          </ToggleChip>
+          <SegmentedToggle
+            ariaLabel="Grid length unit (synced with Geometry)"
+            options={GRID_UNIT_OPTIONS}
+            value={units.length}
+            onChange={(length) => onChangeUnits({ length })}
+          />
+          <ToggleChip active={view.snap} onClick={() => onChangeView({ snap: !view.snap })}>
+            Snap
+          </ToggleChip>
+          <ToggleChip active={view.showMesh} onClick={() => onChangeView({ showMesh: !view.showMesh })}>
+            Mesh
+          </ToggleChip>
+          <ToggleChip
+            active={view.showGeomLabels}
+            onClick={() => onChangeView({ showGeomLabels: !view.showGeomLabels })}
+          >
+            Geom IDs
+          </ToggleChip>
+          <ToggleChip
+            active={view.showNodeIds}
+            onClick={() => onChangeView({ showNodeIds: !view.showNodeIds })}
+          >
+            Node IDs
+          </ToggleChip>
+          <ToggleChip
+            active={view.showElementIds}
+            onClick={() => onChangeView({ showElementIds: !view.showElementIds })}
+          >
+            Elem IDs
+          </ToggleChip>
+          <ToggleChip
+            active={view.showSupports}
+            onClick={() => onChangeView({ showSupports: !view.showSupports })}
+          >
+            Supports
+          </ToggleChip>
+          <ToggleChip
+            active={view.showLoads}
+            onClick={() => onChangeView({ showLoads: !view.showLoads })}
+          >
+            Loads
+          </ToggleChip>
+        </div>
+
+        {/* Post-processing toolbar when solved */}
+        {activeSolution && (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/35 bg-slate-900/92 px-2.5 py-1.5 text-xs shadow-md backdrop-blur">
+            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+              Post
+            </span>
+
+            <ToggleChip
+              active={postView.showUndeformed}
+              onClick={() => onChangePostView({ showUndeformed: !postView.showUndeformed })}
+            >
+              Undeformed
+            </ToggleChip>
+
+            <ToggleChip
+              active={postView.showDeformed}
+              onClick={() => onChangePostView({ showDeformed: !postView.showDeformed })}
+            >
+              Deformed
+            </ToggleChip>
+
+            <div className="flex items-center gap-1.5 rounded border border-slate-800 bg-slate-950/70 px-2 py-0.5">
+              <span className="text-[10px] text-slate-400">Scale</span>
+              <input
+                type="range"
+                aria-label="Deformation scale multiplier"
+                min={0}
+                max={3}
+                step={0.05}
+                disabled={!postView.showDeformed}
+                value={postView.deformMultiplier}
+                onChange={(e) =>
+                  onChangePostView({ deformMultiplier: Number(e.target.value) })
+                }
+                className="h-1.5 w-24 accent-sky-500 disabled:opacity-40"
+              />
+              <span className="min-w-[3.4rem] text-right font-mono text-[10px] text-sky-300">
+                {formatNum(effScale, 3)}×
+              </span>
+              {Math.abs(postView.deformMultiplier - 1) > 1e-6 && (
+                <button
+                  type="button"
+                  onClick={() => onChangePostView({ deformMultiplier: 1 })}
+                  title="Reset to auto deformation scale"
+                  className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-slate-700"
+                >
+                  Auto
+                </button>
+              )}
+            </div>
+
+            <span className="h-4 w-px bg-slate-700" />
+
+            <ToggleChip
+              active={postView.showContour}
+              onClick={() => onChangePostView({ showContour: !postView.showContour })}
+            >
+              Contour
+            </ToggleChip>
+
+            {model.analysisType === 'plane_stress' && (
+              <>
+                <select
+                  aria-label="2D contour field"
+                  value={postView.planeStressField}
+                  disabled={!postView.showContour}
+                  onChange={(e) =>
+                    onChangePostView({
+                      planeStressField: e.target.value as PlaneStressField,
+                    })
+                  }
+                  className="rounded border border-slate-700 bg-slate-950/85 px-2 py-0.5 text-[11px] font-medium text-slate-100 outline-none focus:border-sky-500 disabled:opacity-40"
+                >
+                  {PLANE_STRESS_FIELDS.map((f) => (
+                    <option key={f.value} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+                {postView.planeStressField !== 'u_mag' && (
+                  <ToggleChip
+                    active={postView.smooth2D}
+                    onClick={() => onChangePostView({ smooth2D: !postView.smooth2D })}
+                  >
+                    Nodal Avg
+                  </ToggleChip>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Multi-material color legend when >1 material is defined and contour isn't overriding member colors */}
+        {model.materialsList.length > 1 && !(activeSolution && postView.showContour) && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-800 bg-slate-900/88 px-2.5 py-1 text-[11px] text-slate-300 backdrop-blur">
+            {model.materialsList.map((mat, idx) => (
+              <span key={mat.id} className="inline-flex items-center gap-1.5">
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{
+                    backgroundColor: mat.color ?? MATERIAL_PALETTE[idx % MATERIAL_PALETTE.length],
+                  }}
+                />
+                <span className="truncate max-w-32">{mat.name}</span>
+              </span>
+            ))}
+          </div>
         )}
       </div>
 
-      {/* Multi-material color legend when >1 material is defined */}
-      {model.materialsList.length > 1 && (
-        <div className="pointer-events-none absolute top-14 left-3 flex flex-wrap items-center gap-2 rounded-md border border-slate-800 bg-slate-900/88 px-2.5 py-1 text-[11px] text-slate-300 backdrop-blur">
-          {model.materialsList.map((mat, idx) => (
-            <span key={mat.id} className="inline-flex items-center gap-1.5">
-              <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{
-                  backgroundColor: mat.color ?? MATERIAL_PALETTE[idx % MATERIAL_PALETTE.length],
-                }}
-              />
-              <span className="truncate max-w-32">{mat.name}</span>
-            </span>
-          ))}
+      {/* Top-right stack: view zoom controls + post-processing colorbar legend */}
+      <div className="pointer-events-none absolute top-3 right-3 flex flex-col items-end gap-2">
+        <div className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1.5 backdrop-blur">
+          <button
+            type="button"
+            onClick={() => setCam((c) => ({ ...c, scale: Math.min(8000, c.scale * 1.25) }))}
+            title="Zoom in"
+            className="rounded px-2 py-0.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+          >
+            +
+          </button>
+          <button
+            type="button"
+            onClick={() => setCam((c) => ({ ...c, scale: Math.max(8, c.scale / 1.25) }))}
+            title="Zoom out"
+            className="rounded px-2 py-0.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+          >
+            −
+          </button>
+          <button
+            type="button"
+            onClick={fitView}
+            title="Fit model to viewport (F)"
+            className="rounded px-2 py-0.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+          >
+            Fit View
+          </button>
+          {meshStatus !== 'fresh' && (
+            <>
+              <span className="mx-0.5 h-4 w-px bg-slate-700" />
+              <button
+                type="button"
+                disabled={meshing}
+                onClick={onMesh}
+                className="rounded bg-sky-600 px-2.5 py-0.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+              >
+                {meshing ? 'Meshing…' : 'Mesh'}
+              </button>
+            </>
+          )}
         </div>
-      )}
+
+        {activeSolution && postView.showContour && contour && (
+          <ColorbarLegend
+            symbol={contour.symbol}
+            label={contour.label}
+            unitKind={contour.unitKind}
+            min={contour.min}
+            max={contour.max}
+            isUniform={contour.isUniform}
+            units={units}
+          />
+        )}
+      </div>
 
       {/* Bottom-left inspection card */}
       {hoverDescription && (
-        <div className="pointer-events-none absolute bottom-3 left-3 max-w-md rounded-md border border-slate-700/80 bg-slate-900/92 px-3 py-1.5 text-xs text-slate-200 shadow-lg backdrop-blur">
+        <div className="pointer-events-none absolute bottom-3 left-3 max-w-lg rounded-md border border-slate-700/80 bg-slate-900/92 px-3 py-1.5 text-xs text-slate-200 shadow-lg backdrop-blur">
           {hoverDescription}
         </div>
       )}
@@ -1557,13 +2170,80 @@ function resolvePointLoadCoords(
   return null;
 }
 
+function ColorbarLegend(props: {
+  symbol: string;
+  label: string;
+  unitKind: 'stress' | 'length';
+  min: number;
+  max: number;
+  isUniform: boolean;
+  units: UnitSystem;
+}) {
+  const { symbol, label, unitKind, min, max, isUniform, units } = props;
+  const maxAbs = Math.max(Math.abs(min), Math.abs(max));
+
+  let factor = 1;
+  let dispUnit = 'Pa';
+  if (unitKind === 'stress') {
+    if (units.stress === 'MPa' || maxAbs >= 1e4) {
+      factor = 1e-6;
+      dispUnit = 'MPa';
+    } else {
+      factor = 1;
+      dispUnit = 'Pa';
+    }
+  } else {
+    if (units.length === 'mm' || (maxAbs > 0 && maxAbs < 0.05)) {
+      factor = 1000;
+      dispUnit = 'mm';
+    } else {
+      factor = 1;
+      dispUnit = 'm';
+    }
+  }
+
+  const ticks = [1, 0.75, 0.5, 0.25, 0].map((t) => min + t * (max - min));
+
+  return (
+    <div
+      title={label}
+      className="pointer-events-auto w-32 rounded-lg border border-slate-800 bg-slate-900/92 p-2.5 text-xs shadow-lg backdrop-blur"
+    >
+      <div className="flex items-baseline justify-between gap-1 border-b border-slate-800 pb-1">
+        <span className="font-mono text-[11px] font-bold text-sky-300">{symbol}</span>
+        <span className="font-mono text-[10px] text-slate-400">({dispUnit})</span>
+      </div>
+      {isUniform && (
+        <div className="mt-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-center font-mono text-[9.5px] text-emerald-300">
+          Uniform field
+        </div>
+      )}
+      <div className="mt-2 flex items-stretch gap-2">
+        <div
+          className="w-3.5 shrink-0 rounded border border-white/15"
+          style={{ background: COLORBAR_CSS_GRADIENT, minHeight: '132px' }}
+        />
+        <div className="flex flex-1 flex-col justify-between py-0.5 font-mono text-[10px] text-slate-200">
+          {ticks.map((val, idx) => (
+            <div key={idx} className="leading-none text-right">
+              {formatNum(cleanScale(val, factor), 4)}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function describeHover(
   hover: Hover | null,
   model: FeaModel,
   mesh: MeshData | null,
-  uLen: LengthUnit,
+  solution: SolveResponse | null,
+  units: UnitSystem,
 ): string | null {
   if (!hover) return null;
+  const uLen = units.length;
   switch (hover.kind) {
     case 'keypoint': {
       const k = model.keypoints.find((kp) => kp.id === hover.id);
@@ -1594,15 +2274,40 @@ function describeHover(
     case 'node': {
       const n = mesh?.nodes[hover.id];
       if (!n) return null;
-      return `Mesh Node N${n.id} · (${formatLength(n.x, uLen)}, ${formatLength(n.y, uLen)})`;
+      const base = `Node N${n.id} · (${formatLength(n.x, uLen)}, ${formatLength(n.y, uLen)})`;
+      if (!solution) return base;
+      const d = solution.displacements.find((dd) => dd.node_id === n.id);
+      if (!d) return base;
+      if (solution.analysis_type === 'bar') {
+        return `${base} · uₓ = ${formatSI(d.ux, 'm')}`;
+      }
+      if (solution.analysis_type === 'beam') {
+        return `${base} · v = ${formatSI(d.uy, 'm')}, θ = ${formatSI(d.theta_z, 'rad')}`;
+      }
+      const ns = solution.nodal_stresses_2d.find((s) => s.node_id === n.id);
+      const vmSuffix = ns ? ` · σ_vm(avg) = ${formatSI(ns.von_mises, 'Pa')}` : '';
+      return `${base} · uₓ = ${formatSI(d.ux, 'm')}, uᵧ = ${formatSI(d.uy, 'm')}${vmSuffix}`;
     }
     case 'element': {
       const el = mesh?.elements[hover.id];
       if (!el) return null;
       const nodesStr = el.node_ids.map((id) => `N${id}`).join(', ');
-      const mem = el.member_id != null ? model.members.find((mm) => mm.id === el.member_id) : undefined;
+      const mem =
+        el.member_id != null ? model.members.find((mm) => mm.id === el.member_id) : undefined;
       const matSuffix = mem ? ` · ${getMemberMaterial(model, mem).name}` : '';
-      return `Element e${el.id}${el.member_id != null ? ` (Member M${el.member_id})` : ''}${matSuffix} · Nodes [${nodesStr}]`;
+      const base = `Element e${el.id}${el.member_id != null ? ` (M${el.member_id})` : ''}${matSuffix} · [${nodesStr}]`;
+      if (!solution) return base;
+      if (solution.analysis_type === 'plane_stress') {
+        const er2 = solution.element_results_2d.find((e) => e.element_id === el.id);
+        if (!er2) return base;
+        return `Element e${el.id} · σ_vm = ${formatSI(er2.von_mises, 'Pa')} · σₓ = ${formatSI(er2.sigma_x, 'Pa')}, σᵧ = ${formatSI(er2.sigma_y, 'Pa')}, τ_xy = ${formatSI(er2.tau_xy, 'Pa')}`;
+      }
+      const er1 = solution.element_results_1d.find((e) => e.element_id === el.id);
+      if (!er1) return base;
+      if (solution.analysis_type === 'beam') {
+        return `${base} · σ_max = ${er1.max_bending_stress != null ? formatSI(er1.max_bending_stress, 'Pa') : '—'}`;
+      }
+      return `${base} · σₓ = ${er1.axial_stress != null ? formatSI(er1.axial_stress, 'Pa') : '—'} · N = ${er1.axial_force != null ? formatSI(er1.axial_force, 'N') : '—'}`;
     }
   }
 }

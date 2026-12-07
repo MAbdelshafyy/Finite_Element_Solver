@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, errorMessage } from './api/client';
-import type { AnalysisType, FeaModel, MeshData } from './types/fea';
+import type { AnalysisType, BenchmarkResult, FeaModel, MeshData, SolveResponse } from './types/fea';
 import {
+  DEFAULT_POST_VIEW_OPTIONS,
   DEFAULT_UNITS,
   DEFAULT_VIEW_OPTIONS,
   type MeshStatus,
+  type PostViewOptions,
   type TabKey,
   type ToolMode,
   type UnitSystem,
@@ -12,6 +14,7 @@ import {
 } from './types/ui';
 import { ANALYSIS_INFO, createEmpty, createTemplate, usesMembers } from './model/presets';
 import { buildMeshRequest, geometrySignature, validateGeometry } from './model/geometry';
+import { benchmarkToFeaModel, buildSolveRequest } from './model/solve';
 import Sidebar from './components/Sidebar';
 import Viewport2D from './components/Viewport2D';
 
@@ -23,6 +26,16 @@ export default function App() {
   const [meshedSig, setMeshedSig] = useState<string | null>(null);
   const [meshing, setMeshing] = useState(false);
   const [meshError, setMeshError] = useState<string | null>(null);
+
+  const [solution, setSolution] = useState<SolveResponse | null>(null);
+  const [solving, setSolving] = useState(false);
+  const [solveError, setSolveError] = useState<string | null>(null);
+  const [postView, setPostView] = useState<PostViewOptions>(DEFAULT_POST_VIEW_OPTIONS);
+
+  const [benchmarks, setBenchmarks] = useState<BenchmarkResult[] | null>(null);
+  const [benchmarksLoading, setBenchmarksLoading] = useState(false);
+  const [benchmarksError, setBenchmarksError] = useState<string | null>(null);
+  const [activeBenchmarkId, setActiveBenchmarkId] = useState<string | null>(null);
 
   const [tool, setTool] = useState<ToolMode>('select');
   const [view, setView] = useState<ViewOptions>(DEFAULT_VIEW_OPTIONS);
@@ -64,11 +77,13 @@ export default function App() {
       }
       setMeshing(true);
       setMeshError(null);
+      setSolveError(null);
       const sig = geometrySignature(targetModel);
       try {
         const res = await api.mesh(buildMeshRequest(targetModel));
         setMesh(res);
         setMeshedSig(sig);
+        setSolution(null);
         setBackendOnline(true);
       } catch (err) {
         setMeshError(errorMessage(err));
@@ -87,9 +102,84 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backendOnline]);
 
+  const runSolve = useCallback(async () => {
+    const errs = validateGeometry(model).filter((i) => i.level === 'error');
+    if (errs.length > 0) {
+      setSolveError(errs[0].message);
+      return;
+    }
+    setSolving(true);
+    setSolveError(null);
+    setMeshError(null);
+    const sig = geometrySignature(model);
+    try {
+      const req = buildSolveRequest(model, mesh, meshStatus === 'fresh');
+      const res = await api.solve(req);
+      setMesh(res.mesh);
+      setMeshedSig(sig);
+      setSolution(res);
+      setPostView((pv) => ({
+        ...pv,
+        showDeformed: true,
+        showContour: true,
+        deformMultiplier: 1.0,
+      }));
+      setBackendOnline(true);
+      if (activeTab !== 'verify') {
+        setActiveTab('results');
+      }
+    } catch (err) {
+      setSolution(null);
+      setSolveError(errorMessage(err));
+    } finally {
+      setSolving(false);
+    }
+  }, [model, mesh, meshStatus, activeTab]);
+
+  const runBenchmarks = useCallback(async () => {
+    setBenchmarksLoading(true);
+    setBenchmarksError(null);
+    try {
+      const res = await api.benchmarks();
+      setBenchmarks(res);
+      setBackendOnline(true);
+    } catch (err) {
+      setBenchmarksError(errorMessage(err));
+    } finally {
+      setBenchmarksLoading(false);
+    }
+  }, []);
+
+  // Auto-run benchmarks the first time the Benchmarks tab is visited
+  useEffect(() => {
+    if (activeTab === 'verify' && backendOnline && !benchmarks && !benchmarksLoading && !benchmarksError) {
+      void runBenchmarks();
+    }
+  }, [activeTab, backendOnline, benchmarks, benchmarksLoading, benchmarksError, runBenchmarks]);
+
+  const handleLoadBenchmark = useCallback((bm: BenchmarkResult) => {
+    const nextModel = benchmarkToFeaModel(bm);
+    setModel(nextModel);
+    setMesh(bm.solve_response.mesh);
+    setMeshedSig(geometrySignature(nextModel));
+    setSolution(bm.solve_response);
+    setMeshError(null);
+    setSolveError(null);
+    setActiveBenchmarkId(bm.id);
+    setTool('select');
+    setPostView({
+      ...DEFAULT_POST_VIEW_OPTIONS,
+      planeStressField: 'von_mises',
+    });
+    setFitTrigger((n) => n + 1);
+  }, []);
+
   const updateModel = useCallback((fn: (m: FeaModel) => FeaModel) => {
     setModel((prev) => fn(prev));
     setMeshError(null);
+    setSolveError(null);
+    setSolution(null);
+    setActiveBenchmarkId(null);
   }, []);
 
   const handleChangeAnalysisType = useCallback(
@@ -100,6 +190,10 @@ export default function App() {
       setMesh(null);
       setMeshedSig(null);
       setMeshError(null);
+      setSolution(null);
+      setSolveError(null);
+      setActiveBenchmarkId(null);
+      setPostView((pv) => ({ ...pv, deformMultiplier: 1.0, planeStressField: 'von_mises' }));
       setTool('select');
       setFitTrigger((n) => n + 1);
       if (backendOnline) {
@@ -115,6 +209,9 @@ export default function App() {
     setMesh(null);
     setMeshedSig(null);
     setMeshError(null);
+    setSolution(null);
+    setSolveError(null);
+    setActiveBenchmarkId(null);
     setFitTrigger((n) => n + 1);
     if (backendOnline) {
       void runMesh(nextModel);
@@ -126,6 +223,9 @@ export default function App() {
     setMesh(null);
     setMeshedSig(null);
     setMeshError(null);
+    setSolution(null);
+    setSolveError(null);
+    setActiveBenchmarkId(null);
   }, [model.analysisType]);
 
   // Global keyboard shortcuts when focus isn't inside a form field
@@ -166,7 +266,7 @@ export default function App() {
           <span className="hidden text-[11px] text-slate-500 sm:inline">({info.subtitle})</span>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <div className="flex items-center gap-2 text-xs">
             <span
               className={`inline-block h-2 w-2 rounded-full ${
@@ -184,15 +284,29 @@ export default function App() {
                   ? 'Mesh stale'
                   : 'Unmeshed'}
             </span>
+            {solution && (
+              <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                Solved
+              </span>
+            )}
           </div>
 
           <button
             type="button"
-            disabled={meshing}
+            disabled={meshing || solving}
             onClick={() => void runMesh()}
-            className="rounded border border-sky-500 bg-sky-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-sky-500 disabled:opacity-40"
+            className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
           >
             {meshing ? 'Meshing…' : 'Generate Mesh'}
+          </button>
+
+          <button
+            type="button"
+            disabled={solving || meshing}
+            onClick={() => void runSolve()}
+            className="rounded border border-emerald-500 bg-emerald-600 px-3 py-1 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-40"
+          >
+            {solving ? 'Solving…' : 'Solve'}
           </button>
 
           <span
@@ -216,6 +330,28 @@ export default function App() {
         </div>
       </header>
 
+      {/* Prominent solver error banner (e.g. HTTP 400 unstable/under-constrained structure) */}
+      {solveError && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-red-500/50 bg-red-950/80 px-4 py-2 text-xs text-red-100"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="shrink-0 rounded bg-red-500/30 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-red-200">
+              Solver Error
+            </span>
+            <span className="truncate font-medium">{solveError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSolveError(null)}
+            className="shrink-0 rounded border border-red-400/40 px-2 py-0.5 text-[11px] text-red-200 hover:bg-red-500/20"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Main Workspace */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <Sidebar
@@ -233,6 +369,18 @@ export default function App() {
           meshing={meshing}
           meshError={meshError}
           onMesh={() => void runMesh()}
+          solution={solution}
+          solving={solving}
+          solveError={solveError}
+          onSolve={() => void runSolve()}
+          postView={postView}
+          onChangePostView={(patch) => setPostView((pv) => ({ ...pv, ...patch }))}
+          benchmarks={benchmarks}
+          benchmarksLoading={benchmarksLoading}
+          benchmarksError={benchmarksError}
+          activeBenchmarkId={activeBenchmarkId}
+          onRunBenchmarks={() => void runBenchmarks()}
+          onLoadBenchmark={handleLoadBenchmark}
         />
 
         <Viewport2D
@@ -242,6 +390,9 @@ export default function App() {
           meshStatus={meshStatus}
           meshing={meshing}
           onMesh={() => void runMesh()}
+          solution={solution}
+          postView={postView}
+          onChangePostView={(patch) => setPostView((pv) => ({ ...pv, ...patch }))}
           tool={tool}
           onChangeTool={setTool}
           view={view}
