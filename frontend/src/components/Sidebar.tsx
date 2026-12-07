@@ -17,6 +17,7 @@ interface Props {
   onSelectTab: (t: TabKey) => void;
   model: FeaModel;
   updateModel: (fn: (m: FeaModel) => FeaModel) => void;
+  onDeleteGeometry: (fn: (m: FeaModel) => FeaModel) => void;
   units: UnitSystem;
   onChangeUnits: (patch: Partial<UnitSystem>) => void;
   onChangeAnalysisType: (t: AnalysisType) => void;
@@ -91,6 +92,7 @@ export default function Sidebar(props: Props) {
           <GeometryPanel
             model={props.model}
             updateModel={props.updateModel}
+            onDeleteGeometry={props.onDeleteGeometry}
             lengthUnit={props.units.length}
             onChangeLengthUnit={(length) => props.onChangeUnits({ length })}
             onChangeAnalysisType={props.onChangeAnalysisType}

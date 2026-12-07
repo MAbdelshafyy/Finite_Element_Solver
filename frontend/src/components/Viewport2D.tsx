@@ -8,6 +8,7 @@ import type {
   SolveResponse,
 } from '../types/fea';
 import type {
+  CanvasSelection,
   Hover,
   LengthUnit,
   MeshStatus,
@@ -66,6 +67,8 @@ interface Props {
   onChangePostView: (patch: Partial<PostViewOptions>) => void;
   tool: ToolMode;
   onChangeTool: (t: ToolMode) => void;
+  selection: CanvasSelection | null;
+  onChangeSelection: (sel: CanvasSelection | null) => void;
   view: ViewOptions;
   onChangeView: (patch: Partial<ViewOptions>) => void;
   units: UnitSystem;
@@ -77,6 +80,10 @@ const GRID_UNIT_OPTIONS: readonly { value: LengthUnit; label: string }[] = [
   { value: 'm', label: 'm' },
   { value: 'mm', label: 'mm' },
 ];
+
+const CLICK_THRESHOLD_PX = 5;
+const POINT_SELECT_RADIUS_PX = 12;
+const MEMBER_SELECT_TOL_PX = 9;
 
 interface Camera {
   cx: number;
@@ -200,6 +207,63 @@ function drawArrowScreen(
   ctx.lineTo(x2 - ux * hl - px * hw, y2 - uy * hl - py * hw);
   ctx.closePath();
   ctx.fill();
+  ctx.restore();
+}
+
+function drawSelectedPointRing(ctx: CanvasRenderingContext2D, sx: number, sy: number) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(sx, sy, 14, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(34, 211, 238, 0.22)';
+  ctx.fill();
+
+  ctx.shadowColor = '#22d3ee';
+  ctx.shadowBlur = 12;
+  ctx.beginPath();
+  ctx.arc(sx, sy, 10.5, 0, Math.PI * 2);
+  ctx.strokeStyle = '#22d3ee';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSelectedPolylineHighlight(
+  ctx: CanvasRenderingContext2D,
+  pts: Vec2[],
+  coreWidth = 3.6,
+) {
+  if (pts.length < 2) return;
+  const trace = () => {
+    ctx.beginPath();
+    pts.forEach(([x, y], idx) => {
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+  };
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.shadowColor = '#22d3ee';
+  ctx.shadowBlur = 15;
+  trace();
+  ctx.strokeStyle = 'rgba(34, 211, 238, 0.36)';
+  ctx.lineWidth = coreWidth + 9.5;
+  ctx.stroke();
+
+  ctx.shadowBlur = 6;
+  trace();
+  ctx.strokeStyle = '#22d3ee';
+  ctx.lineWidth = coreWidth + 4;
+  ctx.stroke();
+
+  ctx.shadowBlur = 0;
+  trace();
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = Math.max(2, coreWidth * 0.65);
+  ctx.stroke();
+
   ctx.restore();
 }
 
@@ -363,6 +427,8 @@ export default function Viewport2D({
   onChangePostView,
   tool,
   onChangeTool,
+  selection,
+  onChangeSelection,
   view,
   onChangeView,
   units,
@@ -429,12 +495,23 @@ export default function Viewport2D({
 
   const dragRef = useRef<{
     active: boolean;
+    button: number;
+    canPan: boolean;
     moved: boolean;
     startX: number;
     startY: number;
     startCx: number;
     startCy: number;
-  }>({ active: false, moved: false, startX: 0, startY: 0, startCx: 0, startCy: 0 });
+  }>({
+    active: false,
+    button: 0,
+    canPan: false,
+    moved: false,
+    startX: 0,
+    startY: 0,
+    startCx: 0,
+    startCy: 0,
+  });
 
   // Reset pending member start if switching tools or model types
   useEffect(() => {
@@ -668,6 +745,128 @@ export default function Viewport2D({
       dispMap,
       nodeWorldPos,
       screenToWorld,
+      worldToScreen,
+    ],
+  );
+
+  /**
+   * Direct geometry selection hit-test for clicks in Pan / Inspect mode.
+   * Priority order: 1) keypoint / polygon vertex, 2) member.
+   */
+  const hitTestSelection = useCallback(
+    (sx: number, sy: number): CanvasSelection | null => {
+      const is1D = usesMembers(model.analysisType);
+
+      // 1. Keypoints (1D) or Vertices (2D) take highest priority
+      if (is1D) {
+        let bestKp: { id: number; dist: number } | null = null;
+        for (const k of model.keypoints) {
+          const [kx, ky] = worldToScreen(k.x, k.y);
+          let d = Math.hypot(sx - kx, sy - ky);
+          if (activeSolution && postView.showDeformed && effScale !== 0) {
+            const nid = activeSolution.mesh.keypoint_to_node[String(k.id)];
+            const pDef = nid !== undefined ? nodeWorldPos(nid, activeSolution.mesh) : null;
+            if (pDef) {
+              const [dx, dy] = worldToScreen(pDef[0], pDef[1]);
+              const dDef = Math.hypot(sx - dx, sy - dy);
+              d = postView.showUndeformed ? Math.min(d, dDef) : dDef;
+            }
+          }
+          if (d <= POINT_SELECT_RADIUS_PX && (!bestKp || d < bestKp.dist)) {
+            bestKp = { id: k.id, dist: d };
+          }
+        }
+        if (bestKp) return { type: 'keypoint', id: bestKp.id };
+
+        // 2. Members (point-to-segment distance in screen pixels)
+        const kpMap = new Map<number, Keypoint>(model.keypoints.map((k) => [k.id, k]));
+        let bestMem: { id: number; dist: number } | null = null;
+        for (const m of model.members) {
+          const a = kpMap.get(m.start_kp);
+          const b = kpMap.get(m.end_kp);
+          if (!a || !b) continue;
+          const [ax, ay] = worldToScreen(a.x, a.y);
+          const [bx, by] = worldToScreen(b.x, b.y);
+          let d = distToSegment(sx, sy, ax, ay, bx, by);
+
+          if (activeSolution && postView.showDeformed && effScale !== 0) {
+            const sMesh = activeSolution.mesh;
+            let dDef = Infinity;
+            for (const el of sMesh.elements) {
+              if (el.member_id !== m.id) continue;
+              const n0 = sMesh.nodes[el.node_ids[0]];
+              const n1 = sMesh.nodes[el.node_ids[1]];
+              if (!n0 || !n1) continue;
+              if (activeSolution.analysis_type === 'beam') {
+                const d0 = dispMap.get(n0.id);
+                const d1 = dispMap.get(n1.id);
+                const curve = sampleHermiteBeamElement(
+                  n0.x,
+                  n1.x,
+                  n0.y,
+                  d0?.uy ?? 0,
+                  d0?.theta_z ?? 0,
+                  d1?.uy ?? 0,
+                  d1?.theta_z ?? 0,
+                  effScale,
+                  12,
+                );
+                for (let idx = 0; idx < curve.length - 1; idx++) {
+                  const [p0x, p0y] = worldToScreen(curve[idx][0], curve[idx][1]);
+                  const [p1x, p1y] = worldToScreen(curve[idx + 1][0], curve[idx + 1][1]);
+                  dDef = Math.min(dDef, distToSegment(sx, sy, p0x, p0y, p1x, p1y));
+                }
+              } else {
+                const p0 = nodeWorldPos(n0.id, sMesh);
+                const p1 = nodeWorldPos(n1.id, sMesh);
+                if (p0 && p1) {
+                  const [p0x, p0y] = worldToScreen(p0[0], p0[1]);
+                  const [p1x, p1y] = worldToScreen(p1[0], p1[1]);
+                  dDef = Math.min(dDef, distToSegment(sx, sy, p0x, p0y, p1x, p1y));
+                }
+              }
+            }
+            if (Number.isFinite(dDef)) {
+              d = postView.showUndeformed ? Math.min(d, dDef) : dDef;
+            }
+          }
+
+          if (d <= MEMBER_SELECT_TOL_PX && (!bestMem || d < bestMem.dist)) {
+            bestMem = { id: m.id, dist: d };
+          }
+        }
+        if (bestMem) return { type: 'member', id: bestMem.id };
+        return null;
+      }
+
+      // 2D Plane Stress: boundary polygon vertices
+      let bestVert: { id: number; dist: number } | null = null;
+      for (const v of model.vertices) {
+        const [vx, vy] = worldToScreen(v.x, v.y);
+        let d = Math.hypot(sx - vx, sy - vy);
+        if (activeSolution && postView.showDeformed && effScale !== 0) {
+          const nid = activeSolution.mesh.vertex_to_node[String(v.id)];
+          const pDef = nid !== undefined ? nodeWorldPos(nid, activeSolution.mesh) : null;
+          if (pDef) {
+            const [dx, dy] = worldToScreen(pDef[0], pDef[1]);
+            const dDef = Math.hypot(sx - dx, sy - dy);
+            d = postView.showUndeformed ? Math.min(d, dDef) : dDef;
+          }
+        }
+        if (d <= POINT_SELECT_RADIUS_PX && (!bestVert || d < bestVert.dist)) {
+          bestVert = { id: v.id, dist: d };
+        }
+      }
+      return bestVert ? { type: 'vertex', id: bestVert.id } : null;
+    },
+    [
+      model,
+      activeSolution,
+      postView.showDeformed,
+      postView.showUndeformed,
+      effScale,
+      dispMap,
+      nodeWorldPos,
       worldToScreen,
     ],
   );
@@ -968,6 +1167,26 @@ export default function Viewport2D({
             drawPill(ctx, `V${v.id}`, vx + ox * 16, vy - oy * 16, '#e0f2fe');
           });
         }
+
+        if (selection?.type === 'vertex') {
+          const selVert = verts.find((v) => v.id === selection.id);
+          if (selVert) {
+            let [vx, vy] = worldToScreen(selVert.x, selVert.y);
+            if (postView.showDeformed && effScale !== 0) {
+              const nid = sMesh.vertex_to_node[String(selVert.id)];
+              const pDef = nid !== undefined ? nodeWorldPos(nid, sMesh) : null;
+              if (pDef) [vx, vy] = worldToScreen(pDef[0], pDef[1]);
+            }
+            drawSelectedPointRing(ctx, vx, vy);
+            ctx.beginPath();
+            ctx.arc(vx, vy, 5.8, 0, Math.PI * 2);
+            ctx.fillStyle = '#22d3ee';
+            ctx.fill();
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
+        }
       } else {
         if (verts.length >= 2) {
           ctx.save();
@@ -1077,17 +1296,29 @@ export default function Viewport2D({
         verts.forEach((v, idx) => {
           const [vx, vy] = worldToScreen(v.x, v.y);
           const isHov = hover?.kind === 'vertex' && hover.index === idx;
+          const isSel = selection?.type === 'vertex' && selection.id === v.id;
+          if (isSel) {
+            drawSelectedPointRing(ctx, vx, vy);
+          }
           ctx.beginPath();
-          ctx.arc(vx, vy, isHov ? 6.5 : 4.8, 0, Math.PI * 2);
-          ctx.fillStyle = isHov ? '#fde047' : '#0ea5e9';
+          ctx.arc(vx, vy, isSel || isHov ? 6.5 : 4.8, 0, Math.PI * 2);
+          ctx.fillStyle = isSel ? '#22d3ee' : isHov ? '#fde047' : '#0ea5e9';
           ctx.fill();
-          ctx.strokeStyle = '#e0f2fe';
-          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = isSel ? '#ffffff' : '#e0f2fe';
+          ctx.lineWidth = isSel ? 2 : 1.5;
           ctx.stroke();
 
           if (view.showGeomLabels) {
             const [ox, oy] = vertexOutward(verts, idx);
-            drawPill(ctx, `V${v.id}`, vx + ox * 16, vy - oy * 16, '#e0f2fe');
+            drawPill(
+              ctx,
+              `V${v.id}`,
+              vx + ox * 16,
+              vy - oy * 16,
+              isSel ? '#67e8f9' : '#e0f2fe',
+              isSel ? 'rgba(8, 51, 68, 0.92)' : undefined,
+              isSel ? 'rgba(34, 211, 238, 0.85)' : undefined,
+            );
           }
         });
       }
@@ -1275,7 +1506,89 @@ export default function Viewport2D({
         if (view.showGeomLabels) {
           for (const k of model.keypoints) {
             const [kx, ky] = worldToScreen(k.x, k.y);
-            drawPill(ctx, `K${k.id}`, kx, ky - 16, '#e2e8f0');
+            const isSel = selection?.type === 'keypoint' && selection.id === k.id;
+            drawPill(
+              ctx,
+              `K${k.id}`,
+              kx,
+              ky - 16,
+              isSel ? '#67e8f9' : '#e2e8f0',
+              isSel ? 'rgba(8, 51, 68, 0.92)' : undefined,
+              isSel ? 'rgba(34, 211, 238, 0.85)' : undefined,
+            );
+          }
+        }
+
+        // Active geometry selection overlay when solved
+        if (selection?.type === 'member') {
+          const selMem = model.members.find((mm) => mm.id === selection.id);
+          if (selMem) {
+            const memberEls = sMesh.elements.filter((el) => el.member_id === selMem.id);
+            if (memberEls.length > 0 && (postView.showDeformed || postView.showContour)) {
+              for (const el of memberEls) {
+                const n0 = sMesh.nodes[el.node_ids[0]];
+                const n1 = sMesh.nodes[el.node_ids[1]];
+                if (!n0 || !n1) continue;
+                if (type === 'beam') {
+                  const d0 = dispMap.get(n0.id);
+                  const d1 = dispMap.get(n1.id);
+                  const curve = sampleHermiteBeamElement(
+                    n0.x,
+                    n1.x,
+                    n0.y,
+                    d0?.uy ?? 0,
+                    d0?.theta_z ?? 0,
+                    d1?.uy ?? 0,
+                    d1?.theta_z ?? 0,
+                    effScale,
+                    28,
+                  );
+                  drawSelectedPolylineHighlight(
+                    ctx,
+                    curve.map(([wx, wy]) => worldToScreen(wx, wy)),
+                    4.6,
+                  );
+                } else {
+                  const p0 = nodeWorldPos(n0.id, sMesh);
+                  const p1 = nodeWorldPos(n1.id, sMesh);
+                  if (p0 && p1) {
+                    drawSelectedPolylineHighlight(
+                      ctx,
+                      [worldToScreen(p0[0], p0[1]), worldToScreen(p1[0], p1[1])],
+                      4.2,
+                    );
+                  }
+                }
+              }
+            } else {
+              const a = kpMap.get(selMem.start_kp);
+              const b = kpMap.get(selMem.end_kp);
+              if (a && b) {
+                drawSelectedPolylineHighlight(
+                  ctx,
+                  [worldToScreen(a.x, a.y), worldToScreen(b.x, b.y)],
+                  4.2,
+                );
+              }
+            }
+          }
+        } else if (selection?.type === 'keypoint') {
+          const selKp = kpMap.get(selection.id);
+          if (selKp) {
+            let [kx, ky] = worldToScreen(selKp.x, selKp.y);
+            if (postView.showDeformed && effScale !== 0) {
+              const nid = sMesh.keypoint_to_node[String(selKp.id)];
+              const pDef = nid !== undefined ? nodeWorldPos(nid, sMesh) : null;
+              if (pDef) [kx, ky] = worldToScreen(pDef[0], pDef[1]);
+            }
+            drawSelectedPointRing(ctx, kx, ky);
+            ctx.beginPath();
+            ctx.arc(kx, ky, 6, 0, Math.PI * 2);
+            ctx.fillStyle = '#22d3ee';
+            ctx.fill();
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            ctx.stroke();
           }
         }
       } else {
@@ -1287,17 +1600,23 @@ export default function Viewport2D({
           const [ax, ay] = worldToScreen(a.x, a.y);
           const [bx, by] = worldToScreen(b.x, b.y);
           const isHov = hover?.kind === 'member' && hover.id === m.id;
+          const isSel = selection?.type === 'member' && selection.id === m.id;
           const matColor = getMemberMaterial(model, m).color ?? '#38bdf8';
+          const baseWidth = type === 'beam' ? 4.4 : 3.4;
 
-          ctx.save();
-          ctx.beginPath();
-          ctx.moveTo(ax, ay);
-          ctx.lineTo(bx, by);
-          ctx.strokeStyle = isHov ? '#fde047' : matColor;
-          ctx.lineWidth = isHov ? 5.2 : type === 'beam' ? 4.4 : 3.4;
-          ctx.lineCap = 'round';
-          ctx.stroke();
-          ctx.restore();
+          if (isSel) {
+            drawSelectedPolylineHighlight(ctx, [[ax, ay], [bx, by]], baseWidth);
+          } else {
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(bx, by);
+            ctx.strokeStyle = isHov ? '#fde047' : matColor;
+            ctx.lineWidth = isHov ? 5.2 : baseWidth;
+            ctx.lineCap = 'round';
+            ctx.stroke();
+            ctx.restore();
+          }
 
           if (view.showGeomLabels) {
             const dx = bx - ax;
@@ -1310,7 +1629,9 @@ export default function Viewport2D({
               `M${m.id}`,
               0.5 * (ax + bx) + nx * 15,
               0.5 * (ay + by) + ny * 15,
-              '#93c5fd',
+              isSel ? '#67e8f9' : '#93c5fd',
+              isSel ? 'rgba(8, 51, 68, 0.92)' : undefined,
+              isSel ? 'rgba(34, 211, 238, 0.85)' : undefined,
             );
           }
         }
@@ -1390,17 +1711,29 @@ export default function Viewport2D({
         for (const k of model.keypoints) {
           const [kx, ky] = worldToScreen(k.x, k.y);
           const isHov = hover?.kind === 'keypoint' && hover.id === k.id;
+          const isSel = selection?.type === 'keypoint' && selection.id === k.id;
           const isStart = memberStartKp === k.id;
+          if (isSel) {
+            drawSelectedPointRing(ctx, kx, ky);
+          }
           ctx.beginPath();
-          ctx.arc(kx, ky, isHov || isStart ? 6.8 : 5, 0, Math.PI * 2);
-          ctx.fillStyle = isStart ? '#22d3ee' : isHov ? '#fde047' : '#0284c7';
+          ctx.arc(kx, ky, isSel || isHov || isStart ? 6.8 : 5, 0, Math.PI * 2);
+          ctx.fillStyle = isSel || isStart ? '#22d3ee' : isHov ? '#fde047' : '#0284c7';
           ctx.fill();
-          ctx.strokeStyle = '#f8fafc';
-          ctx.lineWidth = 1.6;
+          ctx.strokeStyle = isSel ? '#ffffff' : '#f8fafc';
+          ctx.lineWidth = isSel ? 2.1 : 1.6;
           ctx.stroke();
 
           if (view.showGeomLabels) {
-            drawPill(ctx, `K${k.id}`, kx, ky - 16, '#e2e8f0');
+            drawPill(
+              ctx,
+              `K${k.id}`,
+              kx,
+              ky - 16,
+              isSel ? '#67e8f9' : '#e2e8f0',
+              isSel ? 'rgba(8, 51, 68, 0.92)' : undefined,
+              isSel ? 'rgba(34, 211, 238, 0.85)' : undefined,
+            );
           }
         }
       }
@@ -1729,6 +2062,7 @@ export default function Viewport2D({
     dispMap,
     nodeWorldPos,
     hover,
+    selection,
     tool,
     memberStartKp,
     cursorWorld,
@@ -1736,24 +2070,25 @@ export default function Viewport2D({
     worldToScreen,
   ]);
 
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+    const canPan = e.button === 1 || e.button === 2 || (e.button === 0 && tool === 'select');
 
-    if (e.button === 1 || e.button === 2 || tool === 'select') {
-      dragRef.current = {
-        active: true,
-        moved: false,
-        startX: sx,
-        startY: sy,
-        startCx: cam.cx,
-        startCy: cam.cy,
-      };
-    }
+    dragRef.current = {
+      active: true,
+      button: e.button,
+      canPan,
+      moved: false,
+      startX: sx,
+      startY: sy,
+      startCx: cam.cx,
+      startCy: cam.cy,
+    };
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -1761,13 +2096,17 @@ export default function Viewport2D({
     if (dragRef.current.active) {
       const dx = sx - dragRef.current.startX;
       const dy = sy - dragRef.current.startY;
-      if (Math.hypot(dx, dy) > 2) dragRef.current.moved = true;
-      setCam((c) => ({
-        ...c,
-        cx: dragRef.current.startCx - dx / c.scale,
-        cy: dragRef.current.startCy + dy / c.scale,
-      }));
-      return;
+      if (Math.hypot(dx, dy) >= CLICK_THRESHOLD_PX) {
+        dragRef.current.moved = true;
+      }
+      if (dragRef.current.canPan && dragRef.current.moved) {
+        setCam((c) => ({
+          ...c,
+          cx: dragRef.current.startCx - dx / c.scale,
+          cy: dragRef.current.startCy + dy / c.scale,
+        }));
+        return;
+      }
     }
 
     const [wx, wy] = screenToWorld(sx, sy);
@@ -1775,14 +2114,25 @@ export default function Viewport2D({
     setHover(hitTest(sx, sy));
   };
 
-  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const wasMoved = dragRef.current.moved;
-    dragRef.current.active = false;
-    if (e.button !== 0 || wasMoved) return;
-
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+    const dist = Math.hypot(sx - dragRef.current.startX, sy - dragRef.current.startY);
+    const wasActive = dragRef.current.active;
+    const wasMoved = dragRef.current.moved || dist >= CLICK_THRESHOLD_PX;
+    dragRef.current.active = false;
+
+    if (!wasActive || e.button !== 0 || wasMoved) return;
+
+    // Move DOM focus to the canvas so Delete/Backspace acts on canvas selection rather than a previous input
+    e.currentTarget.focus({ preventScroll: true });
+
+    if (tool === 'select') {
+      onChangeSelection(hitTestSelection(sx, sy));
+      return;
+    }
+
     const [rawX, rawY] = screenToWorld(sx, sy);
     const [x, y] = snapWorld(rawX, rawY);
 
@@ -1860,6 +2210,10 @@ export default function Viewport2D({
     () => describeHover(hover, model, activeSolution?.mesh ?? mesh, activeSolution, units),
     [hover, model, activeSolution, mesh, units],
   );
+  const selectionDescription = useMemo(
+    () => describeSelection(selection, model, units),
+    [selection, model, units],
+  );
   const is1D = usesMembers(model.analysisType);
 
   return (
@@ -1870,17 +2224,23 @@ export default function Viewport2D({
     >
       <canvas
         ref={canvasRef}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={() => {
+        tabIndex={-1}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={() => {
+          dragRef.current.active = false;
+        }}
+        onPointerLeave={() => {
           dragRef.current.active = false;
           setCursorWorld(null);
           setHover(null);
         }}
         onWheel={handleWheel}
-        className={`block h-full w-full ${
-          tool === 'add_point' || tool === 'add_member' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+        className={`block h-full w-full outline-none ${
+          tool === 'add_point' || tool === 'add_member'
+            ? 'cursor-crosshair'
+            : 'cursor-grab active:cursor-grabbing'
         }`}
       />
 
@@ -2148,10 +2508,23 @@ export default function Viewport2D({
         )}
       </div>
 
-      {/* Bottom-left inspection card */}
-      {hoverDescription && (
-        <div className="pointer-events-none absolute bottom-3 left-3 max-w-lg rounded-md border border-slate-700/80 bg-slate-900/92 px-3 py-1.5 text-xs text-slate-200 shadow-lg backdrop-blur">
-          {hoverDescription}
+      {/* Bottom-left selection & hover inspection cards */}
+      {(selectionDescription || hoverDescription) && (
+        <div className="pointer-events-none absolute bottom-3 left-3 flex max-w-lg flex-col items-start gap-1.5">
+          {selectionDescription && (
+            <div className="rounded-md border border-cyan-500/50 bg-slate-900/95 px-3 py-1.5 text-xs text-cyan-100 shadow-lg backdrop-blur">
+              <span className="font-semibold text-cyan-300">Selected:</span>{' '}
+              {selectionDescription}{' '}
+              <span className="ml-1.5 font-mono text-[10px] text-slate-400">
+                (Del to delete · Esc to clear)
+              </span>
+            </div>
+          )}
+          {hoverDescription && (
+            <div className="rounded-md border border-slate-700/80 bg-slate-900/92 px-3 py-1.5 text-xs text-slate-200 shadow-lg backdrop-blur">
+              {hoverDescription}
+            </div>
+          )}
         </div>
       )}
 
@@ -2264,6 +2637,35 @@ function ColorbarLegend(props: {
       </div>
     </div>
   );
+}
+
+function describeSelection(
+  selection: CanvasSelection | null,
+  model: FeaModel,
+  units: UnitSystem,
+): string | null {
+  if (!selection) return null;
+  const uLen = units.length;
+  switch (selection.type) {
+    case 'keypoint': {
+      const k = model.keypoints.find((kp) => kp.id === selection.id);
+      if (!k) return null;
+      return `Keypoint K${k.id} · (${formatLength(k.x, uLen)}, ${formatLength(k.y, uLen)})`;
+    }
+    case 'member': {
+      const m = model.members.find((mm) => mm.id === selection.id);
+      if (!m) return null;
+      const a = model.keypoints.find((k) => k.id === m.start_kp);
+      const b = model.keypoints.find((k) => k.id === m.end_kp);
+      const L = a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
+      return `Member M${m.id} (K${m.start_kp} → K${m.end_kp}) · L = ${formatLength(L, uLen)}`;
+    }
+    case 'vertex': {
+      const v = model.vertices.find((vv) => vv.id === selection.id);
+      if (!v) return null;
+      return `Vertex V${v.id} · (${formatLength(v.x, uLen)}, ${formatLength(v.y, uLen)})`;
+    }
+  }
 }
 
 function describeHover(

@@ -36,6 +36,7 @@ type UpdateModel = (fn: (m: FeaModel) => FeaModel) => void;
 interface Props {
   model: FeaModel;
   updateModel: UpdateModel;
+  onDeleteGeometry: UpdateModel;
   lengthUnit: LengthUnit;
   onChangeLengthUnit: (u: LengthUnit) => void;
   onChangeAnalysisType: (t: AnalysisType) => void;
@@ -51,6 +52,7 @@ const LENGTH_OPTIONS: readonly { value: LengthUnit; label: string }[] = [
 export default function GeometryPanel({
   model,
   updateModel,
+  onDeleteGeometry,
   lengthUnit,
   onChangeLengthUnit,
   onChangeAnalysisType,
@@ -111,11 +113,26 @@ export default function GeometryPanel({
       >
         {usesMembers(type) ? (
           <>
-            <KeypointTable model={model} updateModel={updateModel} lengthUnit={lengthUnit} />
-            <MemberTable model={model} updateModel={updateModel} lengthUnit={lengthUnit} />
+            <KeypointTable
+              model={model}
+              updateModel={updateModel}
+              onDeleteGeometry={onDeleteGeometry}
+              lengthUnit={lengthUnit}
+            />
+            <MemberTable
+              model={model}
+              updateModel={updateModel}
+              onDeleteGeometry={onDeleteGeometry}
+              lengthUnit={lengthUnit}
+            />
           </>
         ) : (
-          <VertexTable model={model} updateModel={updateModel} lengthUnit={lengthUnit} />
+          <VertexTable
+            model={model}
+            updateModel={updateModel}
+            onDeleteGeometry={onDeleteGeometry}
+            lengthUnit={lengthUnit}
+          />
         )}
         <Hint>
           Tip: use the viewport toolbar to add {usesMembers(type) ? 'keypoints (P) and members (M)' : 'vertices (P)'} by
@@ -139,10 +156,12 @@ export default function GeometryPanel({
 function KeypointTable({
   model,
   updateModel,
+  onDeleteGeometry,
   lengthUnit,
 }: {
   model: FeaModel;
   updateModel: UpdateModel;
+  onDeleteGeometry: UpdateModel;
   lengthUnit: LengthUnit;
 }) {
   const lockY = isAxisLocked(model.analysisType);
@@ -203,7 +222,7 @@ function KeypointTable({
                   />
                 </td>
                 <td className={TD}>
-                  <IconBtn title={`Delete K${k.id}`} onClick={() => updateModel((m) => deleteKeypoint(m, k.id))}>
+                  <IconBtn title={`Delete K${k.id}`} onClick={() => onDeleteGeometry((m) => deleteKeypoint(m, k.id))}>
                     ✕
                   </IconBtn>
                 </td>
@@ -222,10 +241,12 @@ function KeypointTable({
 function MemberTable({
   model,
   updateModel,
+  onDeleteGeometry,
   lengthUnit,
 }: {
   model: FeaModel;
   updateModel: UpdateModel;
+  onDeleteGeometry: UpdateModel;
   lengthUnit: LengthUnit;
 }) {
   const kps = model.keypoints;
@@ -303,7 +324,7 @@ function MemberTable({
                   {formatNum(cleanScale(memberLength(model, mm.id), lFactor))}
                 </td>
                 <td className={TD}>
-                  <IconBtn title={`Delete M${mm.id}`} onClick={() => updateModel((m) => deleteMember(m, mm.id))}>
+                  <IconBtn title={`Delete M${mm.id}`} onClick={() => onDeleteGeometry((m) => deleteMember(m, mm.id))}>
                     ✕
                   </IconBtn>
                 </td>
@@ -319,10 +340,12 @@ function MemberTable({
 function VertexTable({
   model,
   updateModel,
+  onDeleteGeometry,
   lengthUnit,
 }: {
   model: FeaModel;
   updateModel: UpdateModel;
+  onDeleteGeometry: UpdateModel;
   lengthUnit: LengthUnit;
 }) {
   const verts = model.vertices;
@@ -404,7 +427,7 @@ function VertexTable({
                     )}
                   </td>
                   <td className={TD}>
-                    <IconBtn title={`Delete V${v.id}`} onClick={() => updateModel((m) => deleteVertex(m, i))}>
+                    <IconBtn title={`Delete V${v.id}`} onClick={() => onDeleteGeometry((m) => deleteVertex(m, i))}>
                       ✕
                     </IconBtn>
                   </td>

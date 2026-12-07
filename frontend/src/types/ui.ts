@@ -59,6 +59,11 @@ export type Hover =
   | { kind: 'vertex'; index: number }
   | { kind: 'edge'; index: number };
 
+export type CanvasSelection =
+  | { type: 'keypoint'; id: number }
+  | { type: 'member'; id: number }
+  | { type: 'vertex'; id: number };
+
 export type PlaneStressField = 'von_mises' | 'sigma_x' | 'sigma_y' | 'tau_xy' | 'u_mag';
 
 export interface PostViewOptions {

@@ -6,6 +6,7 @@ import type {
   MeshRequest,
   PolygonVertex,
 } from '../types/fea';
+import type { CanvasSelection } from '../types/ui';
 import { usesMembers } from './presets';
 
 export type Vec2 = [number, number];
@@ -351,4 +352,27 @@ export function deleteVertex(model: FeaModel, index: number): FeaModel {
     edgeTractions,
     pointLoads: model.pointLoads.filter((p) => p.vertex_id !== removed.id),
   };
+}
+
+export function deleteVertexById(model: FeaModel, vertexId: number): FeaModel {
+  const index = model.vertices.findIndex((v) => v.id === vertexId);
+  if (index < 0) return model;
+  return deleteVertex(model, index);
+}
+
+export function deleteCanvasSelection(model: FeaModel, selection: CanvasSelection): FeaModel {
+  if (selection.type === 'keypoint') return deleteKeypoint(model, selection.id);
+  if (selection.type === 'member') return deleteMember(model, selection.id);
+  return deleteVertexById(model, selection.id);
+}
+
+export function isSelectionValid(model: FeaModel, selection: CanvasSelection | null): boolean {
+  if (!selection) return false;
+  if (usesMembers(model.analysisType)) {
+    if (selection.type === 'keypoint') return model.keypoints.some((k) => k.id === selection.id);
+    if (selection.type === 'member') return model.members.some((m) => m.id === selection.id);
+    return false;
+  }
+  if (selection.type === 'vertex') return model.vertices.some((v) => v.id === selection.id);
+  return false;
 }

@@ -5,6 +5,7 @@ import {
   DEFAULT_POST_VIEW_OPTIONS,
   DEFAULT_UNITS,
   DEFAULT_VIEW_OPTIONS,
+  type CanvasSelection,
   type MeshStatus,
   type PostViewOptions,
   type TabKey,
@@ -13,7 +14,13 @@ import {
   type ViewOptions,
 } from './types/ui';
 import { ANALYSIS_INFO, createEmpty, createTemplate, usesMembers } from './model/presets';
-import { buildMeshRequest, geometrySignature, validateGeometry } from './model/geometry';
+import {
+  buildMeshRequest,
+  deleteCanvasSelection,
+  geometrySignature,
+  isSelectionValid,
+  validateGeometry,
+} from './model/geometry';
 import {
   clearModelFromLocalStorage,
   exportModelToJson,
@@ -24,6 +31,15 @@ import {
 import { benchmarkToFeaModel, buildSolveRequest } from './model/solve';
 import Sidebar from './components/Sidebar';
 import Viewport2D from './components/Viewport2D';
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  if (target.closest('[contenteditable="true"], [contenteditable=""]')) return true;
+  return false;
+}
 
 export default function App() {
   const [initialStored] = useState(() => loadModelFromLocalStorage());
@@ -54,10 +70,29 @@ export default function App() {
   const [activeBenchmarkId, setActiveBenchmarkId] = useState<string | null>(null);
 
   const [tool, setTool] = useState<ToolMode>('select');
+  const [selection, setSelection] = useState<CanvasSelection | null>(null);
   const [view, setView] = useState<ViewOptions>(DEFAULT_VIEW_OPTIONS);
   const [units, setUnits] = useState<UnitSystem>(DEFAULT_UNITS);
   const [fitTrigger, setFitTrigger] = useState(0);
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+
+  const activeSelection = useMemo(
+    () => (isSelectionValid(model, selection) ? selection : null),
+    [model, selection],
+  );
+
+  useEffect(() => {
+    if (selection && !activeSelection) {
+      setSelection(null);
+    }
+  }, [selection, activeSelection]);
+
+  const handleChangeTool = useCallback((nextTool: ToolMode) => {
+    setTool(nextTool);
+    if (nextTool !== 'select') {
+      setSelection(null);
+    }
+  }, []);
 
   const currentSig = useMemo(() => geometrySignature(model), [model]);
 
@@ -203,6 +238,7 @@ export default function App() {
     setFileError(null);
     setConfirmReset(false);
     setActiveBenchmarkId(bm.id);
+    setSelection(null);
     setTool('select');
     setPostView({
       ...DEFAULT_POST_VIEW_OPTIONS,
@@ -213,6 +249,19 @@ export default function App() {
 
   const updateModel = useCallback((fn: (m: FeaModel) => FeaModel) => {
     setModel((prev) => fn(prev));
+    setMeshError(null);
+    setSolveError(null);
+    setFileError(null);
+    setConfirmReset(false);
+    setSolution(null);
+    setActiveBenchmarkId(null);
+  }, []);
+
+  const deleteGeometry = useCallback((fn: (m: FeaModel) => FeaModel) => {
+    setModel((prev) => fn(prev));
+    setSelection(null);
+    setMesh(null);
+    setMeshedSig(null);
     setMeshError(null);
     setSolveError(null);
     setFileError(null);
@@ -234,6 +283,7 @@ export default function App() {
       setFileError(null);
       setConfirmReset(false);
       setActiveBenchmarkId(null);
+      setSelection(null);
       setPostView((pv) => ({
         ...pv,
         trueScale: false,
@@ -260,6 +310,7 @@ export default function App() {
     setFileError(null);
     setConfirmReset(false);
     setActiveBenchmarkId(null);
+    setSelection(null);
     setFitTrigger((n) => n + 1);
     if (backendOnline) {
       void runMesh(nextModel);
@@ -276,6 +327,7 @@ export default function App() {
     setFileError(null);
     setConfirmReset(false);
     setActiveBenchmarkId(null);
+    setSelection(null);
   }, [model.analysisType]);
 
   const handleSaveModel = useCallback(() => {
@@ -306,6 +358,7 @@ export default function App() {
       setFileError(null);
       setConfirmReset(false);
       setActiveBenchmarkId(null);
+      setSelection(null);
       setTool('select');
       setPostView(DEFAULT_POST_VIEW_OPTIONS);
       setActiveTab((tab) => (tab === 'results' || tab === 'verify' ? 'geometry' : tab));
@@ -329,6 +382,7 @@ export default function App() {
     setFileError(null);
     setConfirmReset(false);
     setActiveBenchmarkId(null);
+    setSelection(null);
     setTool('select');
     setPostView(DEFAULT_POST_VIEW_OPTIONS);
     setActiveTab('geometry');
@@ -338,20 +392,36 @@ export default function App() {
     }
   }, [backendOnline, runMesh]);
 
-  // Global keyboard shortcuts when focus isn't inside a form field
+  // Global keyboard shortcuts when focus isn't inside an editable form field
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+
+      if (e.key === 'Escape') {
+        setSelection(null);
+        setTool('select');
+        return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (activeSelection && !meshing && !solving) {
+          e.preventDefault();
+          deleteGeometry((m) => deleteCanvasSelection(m, activeSelection));
+        }
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
       const k = e.key.toLowerCase();
-      if (k === 'v' || k === 'escape') setTool('select');
-      else if (k === 'p') setTool('add_point');
-      else if (k === 'm' && usesMembers(model.analysisType)) setTool('add_member');
+      if (k === 'v') handleChangeTool('select');
+      else if (k === 'p') handleChangeTool('add_point');
+      else if (k === 'm' && usesMembers(model.analysisType)) handleChangeTool('add_member');
       else if (k === 'f') setFitTrigger((n) => n + 1);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [model.analysisType]);
+  }, [model.analysisType, activeSelection, meshing, solving, deleteGeometry, handleChangeTool]);
 
   const info = ANALYSIS_INFO[model.analysisType];
 
@@ -559,6 +629,7 @@ export default function App() {
           onSelectTab={setActiveTab}
           model={model}
           updateModel={updateModel}
+          onDeleteGeometry={deleteGeometry}
           units={units}
           onChangeUnits={(patch) => setUnits((u) => ({ ...u, ...patch }))}
           onChangeAnalysisType={handleChangeAnalysisType}
@@ -594,7 +665,9 @@ export default function App() {
           postView={postView}
           onChangePostView={(patch) => setPostView((pv) => ({ ...pv, ...patch }))}
           tool={tool}
-          onChangeTool={setTool}
+          onChangeTool={handleChangeTool}
+          selection={activeSelection}
+          onChangeSelection={setSelection}
           view={view}
           onChangeView={(patch) => setView((v) => ({ ...v, ...patch }))}
           units={units}
