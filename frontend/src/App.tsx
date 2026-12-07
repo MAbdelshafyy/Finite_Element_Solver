@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { api, errorMessage } from './api/client';
 import type { AnalysisType, BenchmarkResult, FeaModel, MeshData, SolveResponse } from './types/fea';
 import {
@@ -14,18 +14,34 @@ import {
 } from './types/ui';
 import { ANALYSIS_INFO, createEmpty, createTemplate, usesMembers } from './model/presets';
 import { buildMeshRequest, geometrySignature, validateGeometry } from './model/geometry';
+import {
+  clearModelFromLocalStorage,
+  exportModelToJson,
+  importModelFromJson,
+  loadModelFromLocalStorage,
+  saveModelToLocalStorage,
+} from './model/persistence';
 import { benchmarkToFeaModel, buildSolveRequest } from './model/solve';
 import Sidebar from './components/Sidebar';
 import Viewport2D from './components/Viewport2D';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabKey>('geometry');
-  const [model, setModel] = useState<FeaModel>(() => createTemplate('truss'));
+  const [initialStored] = useState(() => loadModelFromLocalStorage());
 
-  const [mesh, setMesh] = useState<MeshData | null>(null);
-  const [meshedSig, setMeshedSig] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<TabKey>('geometry');
+  const [model, setModel] = useState<FeaModel>(
+    () => initialStored?.model ?? createTemplate('truss'),
+  );
+
+  const [mesh, setMesh] = useState<MeshData | null>(() => initialStored?.mesh ?? null);
+  const [meshedSig, setMeshedSig] = useState<string | null>(
+    () => initialStored?.meshedSig ?? null,
+  );
   const [meshing, setMeshing] = useState(false);
   const [meshError, setMeshError] = useState<string | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [solution, setSolution] = useState<SolveResponse | null>(null);
   const [solving, setSolving] = useState(false);
@@ -94,13 +110,31 @@ export default function App() {
     [model],
   );
 
-  // Auto-generate initial mesh once backend responds healthy
+  // Auto-generate initial mesh once backend responds healthy (if unmeshed and geometry is valid)
   useEffect(() => {
     if (backendOnline && !mesh && !meshing) {
-      void runMesh(model);
+      const hasErrors = validateGeometry(model).some((i) => i.level === 'error');
+      if (!hasErrors) {
+        void runMesh(model);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backendOnline]);
+
+  // Debounced persistence of working model & mesh to localStorage
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveModelToLocalStorage(model, mesh, meshedSig);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [model, mesh, meshedSig]);
+
+  // Auto-dismiss Reset confirmation after 4 seconds of inactivity
+  useEffect(() => {
+    if (!confirmReset) return;
+    const timer = window.setTimeout(() => setConfirmReset(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmReset]);
 
   const runSolve = useCallback(async () => {
     const errs = validateGeometry(model).filter((i) => i.level === 'error');
@@ -166,6 +200,8 @@ export default function App() {
     setSolution(bm.solve_response);
     setMeshError(null);
     setSolveError(null);
+    setFileError(null);
+    setConfirmReset(false);
     setActiveBenchmarkId(bm.id);
     setTool('select');
     setPostView({
@@ -179,6 +215,8 @@ export default function App() {
     setModel((prev) => fn(prev));
     setMeshError(null);
     setSolveError(null);
+    setFileError(null);
+    setConfirmReset(false);
     setSolution(null);
     setActiveBenchmarkId(null);
   }, []);
@@ -193,6 +231,8 @@ export default function App() {
       setMeshError(null);
       setSolution(null);
       setSolveError(null);
+      setFileError(null);
+      setConfirmReset(false);
       setActiveBenchmarkId(null);
       setPostView((pv) => ({
         ...pv,
@@ -217,6 +257,8 @@ export default function App() {
     setMeshError(null);
     setSolution(null);
     setSolveError(null);
+    setFileError(null);
+    setConfirmReset(false);
     setActiveBenchmarkId(null);
     setFitTrigger((n) => n + 1);
     if (backendOnline) {
@@ -231,8 +273,70 @@ export default function App() {
     setMeshError(null);
     setSolution(null);
     setSolveError(null);
+    setFileError(null);
+    setConfirmReset(false);
     setActiveBenchmarkId(null);
   }, [model.analysisType]);
+
+  const handleSaveModel = useCallback(() => {
+    setFileError(null);
+    setConfirmReset(false);
+    exportModelToJson(model, mesh, meshedSig);
+  }, [model, mesh, meshedSig]);
+
+  const handleLoadFileChange = useCallback(async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const result = importModelFromJson(text);
+      if (!result.ok) {
+        setFileError(result.error);
+        return;
+      }
+
+      setModel(result.model);
+      setMesh(result.mesh);
+      setMeshedSig(result.meshedSig);
+      setSolution(null);
+      setSolveError(null);
+      setMeshError(null);
+      setFileError(null);
+      setConfirmReset(false);
+      setActiveBenchmarkId(null);
+      setTool('select');
+      setPostView(DEFAULT_POST_VIEW_OPTIONS);
+      setActiveTab((tab) => (tab === 'results' || tab === 'verify' ? 'geometry' : tab));
+      setFitTrigger((n) => n + 1);
+    } catch (err) {
+      setFileError(
+        `Could not read "${file.name}": ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }, []);
+
+  const handleResetWorkspace = useCallback(() => {
+    clearModelFromLocalStorage();
+    const nextModel = createTemplate('truss');
+    setModel(nextModel);
+    setMesh(null);
+    setMeshedSig(null);
+    setMeshError(null);
+    setSolution(null);
+    setSolveError(null);
+    setFileError(null);
+    setConfirmReset(false);
+    setActiveBenchmarkId(null);
+    setTool('select');
+    setPostView(DEFAULT_POST_VIEW_OPTIONS);
+    setActiveTab('geometry');
+    setFitTrigger((n) => n + 1);
+    if (backendOnline) {
+      void runMesh(nextModel);
+    }
+  }, [backendOnline, runMesh]);
 
   // Global keyboard shortcuts when focus isn't inside a form field
   useEffect(() => {
@@ -297,6 +401,74 @@ export default function App() {
             )}
           </div>
 
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,.fea.json"
+            onChange={(e) => void handleLoadFileChange(e)}
+            className="hidden"
+            aria-label="Load FEA project JSON file"
+          />
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={meshing || solving}
+              onClick={handleSaveModel}
+              title={`Download ${model.analysisType}-model.fea.json`}
+              className="rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
+            >
+              Save
+            </button>
+
+            <button
+              type="button"
+              disabled={meshing || solving}
+              onClick={() => {
+                setConfirmReset(false);
+                fileInputRef.current?.click();
+              }}
+              title="Load a .fea.json project file"
+              className="rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
+            >
+              Load
+            </button>
+
+            {confirmReset ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={meshing || solving}
+                  onClick={handleResetWorkspace}
+                  title="Confirm resetting to the default starter model"
+                  className="rounded border border-amber-500/60 bg-amber-500/20 px-2 py-1 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30 disabled:opacity-40"
+                >
+                  Confirm New
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  title="Cancel reset"
+                  className="rounded border border-slate-700 bg-slate-800/70 px-1.5 py-1 text-xs text-slate-400 transition hover:bg-slate-700 hover:text-slate-200"
+                >
+                  ✕
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={meshing || solving}
+                onClick={() => setConfirmReset(true)}
+                title="Start a new default project and clear saved browser state"
+                className="rounded border border-slate-700/80 bg-slate-900 px-2 py-1 text-xs font-medium text-slate-400 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
+              >
+                New
+              </button>
+            )}
+          </div>
+
+          <span className="h-4 w-px bg-slate-800" />
+
           <button
             type="button"
             disabled={meshing || solving}
@@ -335,6 +507,28 @@ export default function App() {
           </span>
         </div>
       </header>
+
+      {/* Prominent file load validation error banner */}
+      {fileError && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-500/50 bg-amber-950/85 px-4 py-2 text-xs text-amber-100"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="shrink-0 rounded bg-amber-500/30 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-200">
+              Load Error
+            </span>
+            <span className="truncate font-medium">{fileError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFileError(null)}
+            className="shrink-0 rounded border border-amber-400/40 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-amber-500/20"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Prominent solver error banner (e.g. HTTP 400 unstable/under-constrained structure) */}
       {solveError && (
