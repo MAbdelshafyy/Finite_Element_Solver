@@ -1,6 +1,6 @@
 # Mini-ANSYS — 1D/2D Finite Element Analysis Solver
 
-A full-stack 1D/2D Finite Element Analysis (FEA) web application developed for **MDPS363** using the Direct Stiffness Method (following Daryl L. Logan). It pairs a Python **FastAPI + NumPy/SciPy + Gmsh** solver backend with an interactive **React + TypeScript + Vite + Tailwind CSS + HTML5 Canvas** preprocessor and post-processor.
+A full-stack 1D/2D Finite Element Analysis (FEA) web application developed using the Direct Stiffness Method (following Daryl L. Logan). It pairs a Python **FastAPI + NumPy/SciPy + Gmsh** solver backend with an interactive **React + TypeScript + Vite + Tailwind CSS + HTML5 Canvas** preprocessor and post-processor.
 
 > **Built with Google Antigravity**
 > - **Orchestrator Carbon Medium**: First stage (architecture planning and backend implementation)
